@@ -1,7 +1,7 @@
 """Require S3 bucket policies to deny requests that do not use TLS."""
 
 from lunar_policy import Check
-from helpers import iter_module_resources, correlates
+from helpers import iter_module_resources, points_at
 from policy_documents import ModuleIndex, resolve
 
 
@@ -72,7 +72,7 @@ def main(node=None):
             policies.extend(
                 ("aws_s3_bucket_policy.{}".format(pname), pcfg.get("policy"))
                 for m, _, pname, pcfg in bucket_policies
-                if m == module and correlates(pcfg.get("bucket"), "aws_s3_bucket", bname, names)
+                if m == module and points_at(pcfg, "bucket", "aws_s3_bucket", bname, names)
             )
 
             if not policies:
@@ -89,10 +89,10 @@ def main(node=None):
             unread = [label for label, doc in docs if not doc.complete]
             if unread:
                 c.fail(
-                    "aws_s3_bucket.{}: the bucket policy in {} cannot be read without running "
-                    "Terraform (file(), a variable or a module output), so its TLS deny cannot "
-                    "be verified. Build it with jsonencode or aws_iam_policy_document.".format(
-                        bname, ", ".join(unread))
+                    "aws_s3_bucket.{}: the bucket policy in {} can't be fully read without "
+                    "running Terraform, so its TLS deny can't be verified. Declare the deny "
+                    "statically, with jsonencode() or an aws_iam_policy_document "
+                    "statement.".format(bname, ", ".join(unread))
                 )
             else:
                 c.fail(

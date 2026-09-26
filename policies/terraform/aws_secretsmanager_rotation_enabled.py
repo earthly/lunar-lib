@@ -1,7 +1,7 @@
 """Require every Secrets Manager secret to have automatic rotation configured."""
 
 from lunar_policy import Check
-from helpers import iter_module_resources, correlates, block
+from helpers import iter_module_resources, points_at, block, dynamic_blocks
 
 
 def main(node=None):
@@ -28,7 +28,7 @@ def main(node=None):
             mine = [
                 (rname, rcfg)
                 for m, _, rname, rcfg in rotations
-                if m == module and correlates(rcfg.get("secret_id"), "aws_secretsmanager_secret", sname, (scfg.get("name"),))
+                if m == module and points_at(rcfg, "secret_id", "aws_secretsmanager_secret", sname, (scfg.get("name"),))
             ]
             # The provider requires rotation_rules unless rotation_enabled is
             # false, and rejects them when it is, so rules mean rotation is on.
@@ -37,9 +37,12 @@ def main(node=None):
 
             if mine:
                 rname, rcfg = mine[0]
-                why = ("sets rotation_enabled = false" if rcfg.get("rotation_enabled") is False
-                       or str(rcfg.get("rotation_enabled")).strip().lower() == "false"
-                       else "has no rotation_rules")
+                if str(rcfg.get("rotation_enabled")).strip().lower() == "false":
+                    why = "sets rotation_enabled = false"
+                elif dynamic_blocks(rcfg, "rotation_rules"):
+                    why = "builds rotation_rules in a dynamic block, which can't be read without running Terraform"
+                else:
+                    why = "has no rotation_rules"
                 c.fail(
                     "aws_secretsmanager_secret.{} is not rotated: "
                     "aws_secretsmanager_secret_rotation.{} {}.".format(sname, rname, why)

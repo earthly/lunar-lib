@@ -1,7 +1,7 @@
 """Require S3 buckets to have versioning enabled."""
 
 from lunar_policy import Check
-from helpers import iter_module_resources, correlates, block, truthy
+from helpers import iter_module_resources, points_at, block, truthy
 
 
 def object_lock_on(bcfg):
@@ -33,7 +33,7 @@ def main(node=None):
             if any(truthy(v.get("enabled", False)) for v in block(bcfg, "versioning")):
                 continue
             if object_lock_on(bcfg) or any(
-                m == module and correlates(lk.get("bucket"), "aws_s3_bucket", bname, names)
+                m == module and points_at(lk, "bucket", "aws_s3_bucket", bname, names)
                 for m, _, _, lk in locks
             ):
                 continue
@@ -41,7 +41,7 @@ def main(node=None):
             statuses = [
                 (vname, vc.get("status"))
                 for m, _, vname, vcfg in versionings
-                if m == module and correlates(vcfg.get("bucket"), "aws_s3_bucket", bname, names)
+                if m == module and points_at(vcfg, "bucket", "aws_s3_bucket", bname, names)
                 for vc in block(vcfg, "versioning_configuration")
             ]
             if any(status == "Enabled" for _, status in statuses):

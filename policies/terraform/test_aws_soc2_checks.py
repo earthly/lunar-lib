@@ -1141,6 +1141,50 @@ resource "aws_s3_bucket_versioning" "data" {
         self.assertEqual(st, CheckStatus.FAIL)
         self.assertEqual(msg.count("does not enable versioning"), 1)
 
+    FOR_EACH_BUCKETS = '''
+resource "aws_s3_bucket" "buckets" {
+  for_each = toset(var.s3_buckets)
+  bucket   = each.key
+}
+'''
+
+    def test_one_versioning_per_bucket_through_for_each_passes(self):
+        st, _ = self.check(self.FOR_EACH_BUCKETS + '''
+resource "aws_s3_bucket_versioning" "buckets" {
+  for_each = aws_s3_bucket.buckets
+  bucket   = each.value.id
+  versioning_configuration {
+    status = "Enabled"
+  }
+}''')
+        self.assertEqual(st, CheckStatus.PASS)
+
+    def test_for_each_over_a_filtering_for_expression_passes(self):
+        st, _ = self.check(self.FOR_EACH_BUCKETS + '''
+resource "aws_s3_bucket_versioning" "buckets" {
+  for_each = { for name, b in aws_s3_bucket.buckets : name => b if name != "scratch" }
+  bucket   = each.value.id
+  versioning_configuration {
+    status = "Enabled"
+  }
+}''')
+        self.assertEqual(st, CheckStatus.PASS)
+
+    def test_for_each_over_another_bucket_resource_does_not_count(self):
+        st, _ = self.check(self.FOR_EACH_BUCKETS + '''
+resource "aws_s3_bucket" "buckets2" {
+  for_each = toset(var.more)
+  bucket   = each.key
+}
+resource "aws_s3_bucket_versioning" "buckets2" {
+  for_each = aws_s3_bucket.buckets2
+  bucket   = each.value.id
+  versioning_configuration {
+    status = "Enabled"
+  }
+}''')
+        self.assertEqual(st, CheckStatus.FAIL)
+
     def test_versioning_in_a_sibling_file_of_the_same_module_counts(self):
         st, _ = run(aws_s3_versioning_enabled, hcl({
             "infra/buckets.tf": BUCKET,
@@ -1442,7 +1486,7 @@ resource "aws_s3_bucket_policy" "data" {
   policy = file("${path.module}/policy.json")
 }''')
         self.assertEqual(st, CheckStatus.FAIL)
-        self.assertIn("cannot be read without running Terraform", msg)
+        self.assertIn("can't be fully read without running Terraform", msg)
         self.assertNotIn("does not deny", msg)
 
     def test_policy_for_another_bucket_does_not_count(self):
@@ -1608,6 +1652,21 @@ resource "aws_s3_bucket" "data" {
   }'''))
         self.assertEqual(st, CheckStatus.FAIL)
         self.assertIn("limited to an and filter", msg)
+
+    def test_dynamic_rules_fail_and_say_why(self):
+        st, msg = self.check(self.lifecycle('''
+  dynamic "rule" {
+    for_each = var.lifecycle_rules
+    content {
+      id     = rule.value.id
+      status = "Enabled"
+      abort_incomplete_multipart_upload {
+        days_after_initiation = 7
+      }
+    }
+  }'''))
+        self.assertEqual(st, CheckStatus.FAIL)
+        self.assertIn("rules come from a dynamic block", msg)
 
     def test_zero_days_does_not_count(self):
         st, _ = self.check(self.lifecycle('''
@@ -1867,6 +1926,36 @@ resource "aws_secretsmanager_secret_rotation" "db" {
 }''')
         self.assertEqual(st, CheckStatus.FAIL)
         self.assertIn("sets rotation_enabled = false", msg)
+
+    def test_dynamic_rotation_rules_fail_and_say_why(self):
+        st, msg = self.check(SECRET + '''
+resource "aws_secretsmanager_secret_rotation" "db" {
+  secret_id = aws_secretsmanager_secret.db.id
+  dynamic "rotation_rules" {
+    for_each = var.rotation_rules != null ? [var.rotation_rules] : []
+    content {
+      automatically_after_days = rotation_rules.value.automatically_after_days
+    }
+  }
+}''')
+        self.assertEqual(st, CheckStatus.FAIL)
+        self.assertIn("builds rotation_rules in a dynamic block", msg)
+        self.assertNotIn("has no rotation_rules", msg)
+
+    def test_one_rotation_per_secret_through_for_each_passes(self):
+        st, _ = self.check('''
+resource "aws_secretsmanager_secret" "app" {
+  for_each = toset(["db", "api"])
+  name     = "prod/${each.key}"
+}
+resource "aws_secretsmanager_secret_rotation" "app" {
+  for_each  = aws_secretsmanager_secret.app
+  secret_id = each.value.id
+  rotation_rules {
+    automatically_after_days = 30
+  }
+}''')
+        self.assertEqual(st, CheckStatus.PASS)
 
     def test_rotation_of_another_secret_does_not_count(self):
         st, _ = self.check(SECRET + '''

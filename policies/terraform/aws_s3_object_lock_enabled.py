@@ -3,7 +3,7 @@
 from fnmatch import fnmatchcase
 
 from lunar_policy import Check, variable_or_default
-from helpers import iter_module_resources, correlates, block, truthy, parse_list_input
+from helpers import iter_module_resources, points_at, block, truthy, parse_list_input
 
 
 def in_scope(bname, bcfg, patterns):
@@ -43,7 +43,7 @@ def main(node=None):
             names = (bcfg.get("bucket"),)
             if any(
                 m == module
-                and correlates(lk.get("bucket"), "aws_s3_bucket", bname, names)
+                and points_at(lk, "bucket", "aws_s3_bucket", bname, names)
                 and lk.get("object_lock_enabled", "Enabled") == "Enabled"  # the only valid value, and the default
                 for m, _, _, lk in locks
             ):

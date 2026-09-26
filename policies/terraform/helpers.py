@@ -1,6 +1,7 @@
 """Extract Terraform-specific configuration from parsed HCL."""
 
 import posixpath
+import re
 
 
 def get_providers(native_files_node):
@@ -279,6 +280,28 @@ def correlates(value, rtype, name, literal_names=()):
     if references(value, rtype, name):
         return True
     return isinstance(value, str) and value != "" and value in literal_names
+
+
+def points_at(cfg, attr, rtype, name, literal_names=()):
+    """True if ``cfg[attr]`` points at ``rtype.name``, as ``correlates`` does,
+    or through one instance per bucket: ``for_each = aws_s3_bucket.logs`` (or a
+    ``for`` expression over it) with ``bucket = each.value.id``.
+    """
+    value = cfg.get(attr)
+    if correlates(value, rtype, name, literal_names):
+        return True
+    for_each = cfg.get("for_each")
+    return (
+        isinstance(value, str) and "each." in value and isinstance(for_each, str)
+        and re.search(r"(?<![\w.-]){}\.{}(?![\w-])".format(re.escape(rtype), re.escape(name)), for_each)
+        is not None
+    )
+
+
+def dynamic_blocks(cfg, key):
+    """``dynamic "<key>"`` blocks: their content is generated at plan time."""
+    dynamic = cfg.get("dynamic")
+    return as_blocks(dynamic.get(key)) if isinstance(dynamic, dict) else []
 
 
 def not_true_reason(cfg, attr):

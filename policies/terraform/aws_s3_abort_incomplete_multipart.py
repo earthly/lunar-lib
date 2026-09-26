@@ -1,7 +1,7 @@
 """Require S3 buckets to abort incomplete multipart uploads with a lifecycle rule."""
 
 from lunar_policy import Check
-from helpers import iter_module_resources, correlates, block, as_int, truthy
+from helpers import iter_module_resources, points_at, block, dynamic_blocks, as_int, truthy
 
 
 def _days_set(value):
@@ -71,13 +71,10 @@ def main(node=None):
 
         for module, _, bname, bcfg in buckets:
             names = (bcfg.get("bucket"),)
+            mine = [lcfg for m, _, _, lcfg in configs
+                    if m == module and points_at(lcfg, "bucket", "aws_s3_bucket", bname, names)]
             rules = [(r.get("id"), _legacy_rule(r)) for r in block(bcfg, "lifecycle_rule")]
-            rules.extend(
-                (r.get("id"), _split_rule(r))
-                for m, _, _, lcfg in configs
-                if m == module and correlates(lcfg.get("bucket"), "aws_s3_bucket", bname, names)
-                for r in block(lcfg, "rule")
-            )
+            rules.extend((r.get("id"), _split_rule(r)) for lcfg in mine for r in block(lcfg, "rule"))
 
             if any(enabled and aborts and scope is None for _, (enabled, aborts, scope) in rules):
                 continue
@@ -88,6 +85,8 @@ def main(node=None):
                 rid, enabled, scope = near[0]
                 label = "rule \"{}\"".format(rid) if isinstance(rid, str) and rid else "its abort rule"
                 detail = " ({} is {})".format(label, "disabled" if not enabled else "limited to " + scope)
+            elif dynamic_blocks(bcfg, "lifecycle_rule") or any(dynamic_blocks(lc, "rule") for lc in mine):
+                detail = " (its rules come from a dynamic block, which can't be read without running Terraform)"
             c.fail(
                 "aws_s3_bucket.{} has no enabled lifecycle rule that aborts incomplete multipart "
                 "uploads across the whole bucket{}. Add a rule with "
