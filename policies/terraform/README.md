@@ -68,8 +68,9 @@ The checks below are AWS resource security guardrails relevant to SOC 2 (tagged 
 
 ### How the AWS checks read Terraform
 
-- Split S3 resources (`aws_s3_bucket_versioning`, `aws_s3_bucket_policy`, …) and the legacy inline blocks on `aws_s3_bucket` both count. They are matched to their bucket by reference or by bucket name, within the same directory (Terraform module) only.
-- Policy documents are read from heredoc JSON, `jsonencode()`, `aws_iam_policy_document` data sources (including `source_policy_documents` / `override_policy_documents`) and locals. A document loaded with `file()` or passed in as a variable can't be read without running Terraform: the IAM checks don't fail it, and `aws-s3-deny-insecure-transport` fails it as unverifiable.
+- Split S3 resources (`aws_s3_bucket_versioning`, `aws_s3_bucket_policy`, …) and the legacy inline blocks on `aws_s3_bucket` both count. They are matched to their bucket by reference, by bucket name, or through `for_each` over the bucket resource, within the same directory (Terraform module) only.
+- Policy documents are read from heredoc JSON, `jsonencode()`, `aws_iam_policy_document` data sources (including `source_policy_documents` / `override_policy_documents`) and locals.
+- Anything Terraform has to evaluate (`file()`, variables, functions such as `concat()`, `dynamic` blocks) can't be checked statically. The checks that forbid something (the IAM checks) don't fail on it; the checks that require something fail and say why.
 - IAM checks cover permission policies (`aws_iam_policy`, role/user/group policies, `inline_policy`). Trust policies, and `aws_iam_policy` resources used as a permissions boundary, are not grants and are skipped. So are attached AWS-managed policies, whose documents aren't in the repository.
 - `allowed-resource-types` checks `resource` blocks only. Resources created inside a module that comes from outside the repository aren't visible to it.
 

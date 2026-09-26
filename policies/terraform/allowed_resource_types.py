@@ -3,7 +3,7 @@
 from fnmatch import fnmatchcase
 
 from lunar_policy import Check, variable_or_default
-from helpers import iter_resources, parse_list_input
+from helpers import iter_module_resources, parse_list_input, address
 
 
 def main(node=None):
@@ -18,20 +18,19 @@ def main(node=None):
         if not allowed:
             c.skip("No resource types configured in allowed_resource_types")
 
-        resources = list(iter_resources(native))
+        resources = list(iter_module_resources(native))
         if not resources:
             c.skip("No Terraform resources found")
 
         outside = {}
-        for rtype, name, _ in resources:
+        for module, rtype, name, _ in resources:
             if not any(fnmatchcase(rtype, pattern) for pattern in allowed):
-                names = outside.setdefault(rtype, [])
-                if name not in names:
-                    names.append(name)
+                addresses = outside.setdefault(rtype, [])
+                if address(module, rtype, name) not in addresses:
+                    addresses.append(address(module, rtype, name))
 
         for rtype in sorted(outside):
-            c.fail("{} is not in allowed_resource_types ({}).".format(
-                rtype, ", ".join("{}.{}".format(rtype, n) for n in outside[rtype])))
+            c.fail("{} is not in allowed_resource_types ({}).".format(rtype, ", ".join(outside[rtype])))
     return c
 
 

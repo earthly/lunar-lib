@@ -3,7 +3,7 @@
 from fnmatch import fnmatchcase
 
 from lunar_policy import Check, variable_or_default
-from helpers import iter_module_resources, points_at, block, truthy, parse_list_input
+from helpers import iter_module_resources, points_at, block, truthy, parse_list_input, address, not_true_reason
 
 
 def in_scope(bname, bcfg, patterns):
@@ -48,10 +48,11 @@ def main(node=None):
                 for m, _, _, lk in locks
             ):
                 continue
+            why = ("does not enable Object Lock" if "object_lock_enabled" not in bcfg
+                   else not_true_reason(bcfg, "object_lock_enabled"))
             c.fail(
-                "aws_s3_bucket.{} matches object_lock_buckets but does not enable Object Lock. "
-                "Set object_lock_enabled = true or add an "
-                "aws_s3_bucket_object_lock_configuration.".format(bname)
+                "{} matches object_lock_buckets but {}. Set object_lock_enabled = true or add an "
+                "aws_s3_bucket_object_lock_configuration.".format(address(module, "aws_s3_bucket", bname), why)
             )
     return c
 

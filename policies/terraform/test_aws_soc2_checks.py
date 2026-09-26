@@ -1140,6 +1140,7 @@ resource "aws_s3_bucket_versioning" "data" {
         }))
         self.assertEqual(st, CheckStatus.FAIL)
         self.assertEqual(msg.count("does not enable versioning"), 1)
+        self.assertIn("aws_s3_bucket.data (envs/dev) does not enable versioning", msg)
 
     FOR_EACH_BUCKETS = '''
 resource "aws_s3_bucket" "buckets" {
@@ -1764,6 +1765,15 @@ resource "aws_s3_bucket" "evidence" {
 }''')
         self.assertEqual(st, CheckStatus.FAIL)
         self.assertIn("aws_s3_bucket.evidence matches object_lock_buckets", msg)
+
+    def test_object_lock_from_a_variable_fails_and_says_so(self):
+        st, msg = self.check('''
+resource "aws_s3_bucket" "evidence" {
+  bucket              = "evidence-2026"
+  object_lock_enabled = var.lock
+}''')
+        self.assertEqual(st, CheckStatus.FAIL)
+        self.assertIn("sets object_lock_enabled to an expression that is not a literal value", msg)
 
     def test_unmatched_buckets_are_not_required_to_lock(self):
         st, _ = self.check(BUCKET + '''

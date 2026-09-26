@@ -16,7 +16,7 @@ callers can tell them apart with ``helpers.is_interpolated``.
 import json
 import re
 
-from helpers import as_blocks, block, hcl_files, is_interpolated, iter_module_resources, references
+from helpers import address, as_blocks, block, hcl_files, is_interpolated, iter_module_resources, references
 
 
 # ---------------------------------------------------------------------------
@@ -613,13 +613,13 @@ def identity_policies(native_files_node):
     for module, rtype, name, cfg in iter_module_resources(native_files_node, *_POLICY_TYPES):
         if rtype == "aws_iam_policy" and _is_boundary(module, name, cfg, boundaries):
             continue
-        yield "{}.{}".format(rtype, name), module, cfg.get("policy")
+        yield address(module, rtype, name), module, cfg.get("policy")
 
     for module, _, name, cfg in iter_module_resources(native_files_node, "aws_iam_role"):
         for inline in block(cfg, "inline_policy"):
             if inline.get("policy") is None:
                 continue  # an empty inline_policy {} only clears out-of-band policies
-            yield "aws_iam_role.{} inline_policy".format(name), module, inline.get("policy")
+            yield address(module, "aws_iam_role", name, " inline_policy"), module, inline.get("policy")
 
 
 def _is_boundary(module, name, cfg, boundaries):

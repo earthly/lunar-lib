@@ -1,7 +1,7 @@
 """Require S3 bucket policies to deny requests that do not use TLS."""
 
 from lunar_policy import Check
-from helpers import iter_module_resources, points_at
+from helpers import iter_module_resources, points_at, address
 from policy_documents import ModuleIndex, resolve
 
 
@@ -65,6 +65,7 @@ def main(node=None):
         bucket_policies = list(iter_module_resources(native, "aws_s3_bucket_policy"))
 
         for module, _, bname, bcfg in buckets:
+            bucket = address(module, "aws_s3_bucket", bname)
             names = (bcfg.get("bucket"),)
             policies = []
             if bcfg.get("policy") is not None:  # legacy inline argument
@@ -77,8 +78,8 @@ def main(node=None):
 
             if not policies:
                 c.fail(
-                    "aws_s3_bucket.{} has no bucket policy denying requests where "
-                    "aws:SecureTransport is false.".format(bname)
+                    "{} has no bucket policy denying requests where "
+                    "aws:SecureTransport is false.".format(bucket)
                 )
                 continue
 
@@ -89,16 +90,16 @@ def main(node=None):
             unread = [label for label, doc in docs if not doc.complete]
             if unread:
                 c.fail(
-                    "aws_s3_bucket.{}: the bucket policy in {} can't be fully read without "
+                    "{}: the bucket policy in {} can't be fully read without "
                     "running Terraform, so its TLS deny can't be verified. Declare the deny "
                     "statically, with jsonencode() or an aws_iam_policy_document "
-                    "statement.".format(bname, ", ".join(unread))
+                    "statement.".format(bucket, ", ".join(unread))
                 )
             else:
                 c.fail(
-                    "aws_s3_bucket.{}: the bucket policy ({}) does not deny s3:* to Principal "
+                    "{}: the bucket policy ({}) does not deny s3:* to Principal "
                     "\"*\" on the bucket's objects when aws:SecureTransport is false.".format(
-                        bname, ", ".join(label for label, _ in docs))
+                        bucket, ", ".join(label for label, _ in docs))
                 )
     return c
 

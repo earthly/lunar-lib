@@ -1,7 +1,7 @@
 """Require S3 buckets to have versioning enabled."""
 
 from lunar_policy import Check
-from helpers import iter_module_resources, points_at, block, truthy
+from helpers import iter_module_resources, points_at, block, truthy, address
 
 
 def object_lock_on(bcfg):
@@ -50,13 +50,13 @@ def main(node=None):
             if statuses:
                 vname, status = statuses[0]
                 c.fail(
-                    "aws_s3_bucket.{} has versioning status {} (aws_s3_bucket_versioning.{}). "
-                    "Set status = \"Enabled\".".format(bname, _show(status), vname)
+                    "{} has versioning status {} (aws_s3_bucket_versioning.{}). "
+                    "Set status = \"Enabled\".".format(address(module, "aws_s3_bucket", bname), _show(status), vname)
                 )
             else:
                 c.fail(
-                    "aws_s3_bucket.{} does not enable versioning. Add an aws_s3_bucket_versioning "
-                    "with status = \"Enabled\".".format(bname)
+                    "{} does not enable versioning. Add an aws_s3_bucket_versioning "
+                    "with status = \"Enabled\".".format(address(module, "aws_s3_bucket", bname))
                 )
     return c
 

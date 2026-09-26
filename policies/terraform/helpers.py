@@ -162,6 +162,13 @@ def iter_module_resources(native_files_node, *rtypes):
                     yield module, rtype, name, cfg
 
 
+def address(module, rtype, name, suffix=""):
+    """``rtype.name`` for a message, naming the directory outside the root so
+    two environments' ``aws_s3_bucket.state`` can be told apart."""
+    label = "{}.{}{}".format(rtype, name, suffix)
+    return "{} ({})".format(label, module) if module else label
+
+
 def iter_resources(native_files_node, *rtypes):
     """Yield ``(rtype, name, config)`` for every resource of the given types.
 

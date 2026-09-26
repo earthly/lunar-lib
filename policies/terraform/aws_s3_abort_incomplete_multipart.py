@@ -1,7 +1,7 @@
 """Require S3 buckets to abort incomplete multipart uploads with a lifecycle rule."""
 
 from lunar_policy import Check
-from helpers import iter_module_resources, points_at, block, dynamic_blocks, as_int, truthy
+from helpers import iter_module_resources, points_at, block, dynamic_blocks, as_int, truthy, address
 
 
 def _days_set(value):
@@ -88,9 +88,10 @@ def main(node=None):
             elif dynamic_blocks(bcfg, "lifecycle_rule") or any(dynamic_blocks(lc, "rule") for lc in mine):
                 detail = " (its rules come from a dynamic block, which can't be read without running Terraform)"
             c.fail(
-                "aws_s3_bucket.{} has no enabled lifecycle rule that aborts incomplete multipart "
+                "{} has no enabled lifecycle rule that aborts incomplete multipart "
                 "uploads across the whole bucket{}. Add a rule with "
-                "abort_incomplete_multipart_upload and an empty filter.".format(bname, detail)
+                "abort_incomplete_multipart_upload and an empty filter.".format(
+                    address(module, "aws_s3_bucket", bname), detail)
             )
     return c
 

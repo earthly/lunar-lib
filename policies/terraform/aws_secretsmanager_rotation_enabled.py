@@ -1,7 +1,7 @@
 """Require every Secrets Manager secret to have automatic rotation configured."""
 
 from lunar_policy import Check
-from helpers import iter_module_resources, points_at, block, dynamic_blocks
+from helpers import iter_module_resources, points_at, block, dynamic_blocks, address
 
 
 def main(node=None):
@@ -44,13 +44,13 @@ def main(node=None):
                 else:
                     why = "has no rotation_rules"
                 c.fail(
-                    "aws_secretsmanager_secret.{} is not rotated: "
-                    "aws_secretsmanager_secret_rotation.{} {}.".format(sname, rname, why)
+                    "{} is not rotated: aws_secretsmanager_secret_rotation.{} {}.".format(
+                        address(module, "aws_secretsmanager_secret", sname), rname, why)
                 )
             else:
                 c.fail(
-                    "aws_secretsmanager_secret.{} has no aws_secretsmanager_secret_rotation. "
-                    "Configure automatic rotation with rotation_rules.".format(sname)
+                    "{} has no aws_secretsmanager_secret_rotation. Configure automatic "
+                    "rotation with rotation_rules.".format(address(module, "aws_secretsmanager_secret", sname))
                 )
     return c
 
