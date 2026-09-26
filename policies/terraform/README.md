@@ -17,6 +17,7 @@ This policy provides the following guardrails (use `include` to select a subset)
 | `remote-backend` | Remote backend configured | No `terraform { backend {} }` block found |
 | `opentofu-state-encryption` | OpenTofu state encryption configured and enforced | No `terraform { encryption {} }` block, or `state.enforced` is not `true` |
 | `min-provider-versions` | Providers meet minimum version requirements | Provider version constraint below required minimum |
+| `allowed-resource-types` | Only allowed resource types are declared | A `resource` whose type matches nothing in `allowed_resource_types` (skipped until set) |
 
 The checks below are AWS resource security guardrails relevant to SOC 2 (tagged with the `soc2` keyword). Each is individually includable — a future SOC 2 starter-pack can bundle them all:
 
@@ -55,6 +56,22 @@ The checks below are AWS resource security guardrails relevant to SOC 2 (tagged 
 | `aws-lambda-not-public` | Lambda functions are not publicly invokable | `principal = "*"` permission without source scope, or function URL with `authorization_type = NONE` |
 | `aws-cloudtrail-log-file-validation` | CloudTrail validates log-file integrity | Trail without `enable_log_file_validation = true` |
 | `aws-cloudtrail-kms-encryption` | CloudTrail logs encrypted with KMS | Trail without `kms_key_id` |
+| `aws-s3-versioning-enabled` | S3 buckets have versioning enabled | Bucket with no `aws_s3_bucket_versioning` set to `Enabled` (or inline `versioning`, or Object Lock) |
+| `aws-s3-deny-insecure-transport` | S3 bucket policies deny non-TLS requests | Bucket policy missing a Deny of `s3:*` to `"*"` when `aws:SecureTransport` is `false` |
+| `aws-s3-abort-incomplete-multipart` | S3 buckets abort incomplete multipart uploads | No enabled, bucket-wide lifecycle rule with `abort_incomplete_multipart_upload` |
+| `aws-s3-object-lock-enabled` | Designated S3 buckets have Object Lock enabled | A bucket matching `object_lock_buckets` without Object Lock (skipped until set) |
+| `aws-dynamodb-deletion-protection` | DynamoDB tables have deletion protection | Table or replica without `deletion_protection_enabled = true` |
+| `aws-secretsmanager-rotation-enabled` | Secrets Manager secrets have rotation configured | Secret with no `aws_secretsmanager_secret_rotation` carrying `rotation_rules` |
+| `aws-secretsmanager-block-public-policy` | Secrets Manager resource policies block public access | Secret policy without `block_public_policy = true`, or an inline `policy` on the secret |
+| `aws-iam-no-wildcard-actions` | IAM policies grant no wildcard actions | Allow of `*` or `service:*`, or Allow with `NotAction` |
+| `aws-iam-passrole-scoped` | `iam:PassRole` is scoped to specific roles | `iam:PassRole` allowed on `*`, on every role (`role/*`), or through `NotResource` |
+
+### How the AWS checks read Terraform
+
+- Split S3 resources (`aws_s3_bucket_versioning`, `aws_s3_bucket_policy`, …) and the legacy inline blocks on `aws_s3_bucket` both count. They are matched to their bucket by reference or by bucket name, within the same directory (Terraform module) only.
+- Policy documents are read from heredoc JSON, `jsonencode()`, `aws_iam_policy_document` data sources (including `source_policy_documents` / `override_policy_documents`) and locals. A document loaded with `file()` or passed in as a variable can't be read without running Terraform: the IAM checks don't fail it, and `aws-s3-deny-insecure-transport` fails it as unverifiable.
+- IAM checks cover permission policies (`aws_iam_policy`, role/user/group policies, `inline_policy`). Trust policies, and `aws_iam_policy` resources used as a permissions boundary, are not grants and are skipped. So are attached AWS-managed policies, whose documents aren't in the repository.
+- `allowed-resource-types` checks `resource` blocks only. Resources created inside a module that comes from outside the repository aren't visible to it.
 
 ## Required Data
 
@@ -83,6 +100,11 @@ policies:
     # with:
     #   required_backend_types: "s3,gcs,remote"  # Restrict allowed backend types
     #   min_provider_versions: '{"aws": "5.0", "random": "3.0"}'  # Enforce minimum versions
+    #   allowed_resource_types: |
+    #     aws_s3_*            # S3 buckets and their split configuration resources
+    #     aws_dynamodb_table
+    #   object_lock_buckets: |
+    #     *audit*             # glob on the resource name, bucket or bucket_prefix
 ```
 
 ## Examples

@@ -1,5 +1,7 @@
 """Extract Terraform-specific configuration from parsed HCL."""
 
+import posixpath
+
 
 def get_providers(native_files_node):
     """Extract provider version constraints from required_providers blocks.
@@ -118,15 +120,14 @@ def as_blocks(value):
     return []
 
 
-def iter_resources(native_files_node, *rtypes):
-    """Yield ``(rtype, name, config)`` for every resource of the given types.
+def hcl_files(native_files_node):
+    """Yield ``(module, hcl)`` for every parsed file.
 
-    With no ``rtypes`` it yields every resource. Each ``config`` is a dict of
-    one resource instance's attributes/blocks.
+    ``module`` is the file's directory: Terraform evaluates every file in a
+    directory as one module, so that is the scope a reference resolves in.
     """
     if not native_files_node.exists():
         return
-    want = set(rtypes)
     for f in native_files_node:
         hcl = f.get_node(".hcl")
         if not hcl.exists():
@@ -134,6 +135,19 @@ def iter_resources(native_files_node, *rtypes):
         raw = hcl.get_value()
         if not isinstance(raw, dict):
             continue
+        path = f.get_value_or_default(".path", "")
+        yield posixpath.dirname(path if isinstance(path, str) else ""), raw
+
+
+def iter_module_resources(native_files_node, *rtypes):
+    """Yield ``(module, rtype, name, config)`` for every resource of the given types.
+
+    Correlate resources within one ``module`` only. Root modules for different
+    environments routinely reuse names (``aws_s3_bucket.this``), and matching
+    across them lets one environment's configuration vouch for another's.
+    """
+    want = set(rtypes)
+    for module, raw in hcl_files(native_files_node):
         resources = raw.get("resource", {})
         if not isinstance(resources, dict):
             continue
@@ -144,7 +158,17 @@ def iter_resources(native_files_node, *rtypes):
                 continue
             for name, configs in named.items():
                 for cfg in as_blocks(configs):
-                    yield rtype, name, cfg
+                    yield module, rtype, name, cfg
+
+
+def iter_resources(native_files_node, *rtypes):
+    """Yield ``(rtype, name, config)`` for every resource of the given types.
+
+    With no ``rtypes`` it yields every resource. Each ``config`` is a dict of
+    one resource instance's attributes/blocks.
+    """
+    for _, rtype, name, cfg in iter_module_resources(native_files_node, *rtypes):
+        yield rtype, name, cfg
 
 
 def has_resource(native_files_node, *rtypes):
@@ -231,6 +255,56 @@ def truthy(value):
     if isinstance(value, str):
         return value.strip().lower() == "true"
     return bool(value)
+
+
+def is_interpolated(value):
+    """True if an hcl2json string holds an expression Terraform would evaluate.
+
+    hcl2json keeps the escapes ``$${`` and ``%%{`` verbatim, so they are
+    literal text (an IAM policy variable such as ``$${aws:username}``), not
+    interpolation.
+    """
+    if not isinstance(value, str):
+        return False
+    text = value.replace("$${", "").replace("%%{", "")
+    return "${" in text or "%{" in text
+
+
+def correlates(value, rtype, name, literal_names=()):
+    """True if an argument such as ``bucket`` points at ``rtype.name``.
+
+    A reference (``aws_s3_bucket.logs.id``) matches, and so does a string equal
+    to one of the resource's own names (``bucket = "acme-logs"`` on both).
+    """
+    if references(value, rtype, name):
+        return True
+    return isinstance(value, str) and value != "" and value in literal_names
+
+
+def not_true_reason(cfg, attr):
+    """Why ``cfg[attr]`` is not a literal ``true``, for a failure message."""
+    if attr not in cfg:
+        return "does not set {}".format(attr)
+    value = cfg[attr]
+    if is_interpolated(value):
+        return "sets {} to an expression that is not a literal value".format(attr)
+    if isinstance(value, bool):
+        value = "true" if value else "false"
+    return "sets {} = {}".format(attr, value)
+
+
+def parse_list_input(raw):
+    """Split a list input on newlines and commas; ``#`` comments out the rest
+    of its line, so a rationale can sit next to its entry. Comments are
+    stripped per line first so a comma inside one is not read as a separator.
+    """
+    items = []
+    for line in str(raw or "").splitlines():
+        for part in line.split("#", 1)[0].split(","):
+            part = part.strip()
+            if part:
+                items.append(part)
+    return items
 
 
 _WORLD_V4 = "0.0.0.0/0"
