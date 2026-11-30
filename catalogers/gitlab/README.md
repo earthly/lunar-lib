@@ -193,6 +193,33 @@ catalogers:
 
 Entries are group paths and may be subgroups; subgroups are always included, so naming a parent covers its subtree. Both match literally, not as globs, so `acme/sandbox` leaves `acme/sandbox-tools` alone. A path GitLab does not return aborts the run, like any other failed group — skipping it would retire every component under it.
 
+### Access through an invited group
+
+Default discovery only counts top-level groups where the account is a *direct* maintainer or owner. An account that gets its role through an invited group, a subgroup or a project share finds nothing, and the run fails. Set `discovery: "projects"` to catalog every project the account can maintain, however it got the role:
+
+```yaml
+catalogers:
+  - uses: github://earthly/lunar-lib/catalogers/gitlab@v1.0.0
+    include: [groups]
+    with:
+      gitlab_host: "gitlab.acme.com"
+      discovery: "projects"
+```
+
+This catalogs the maintained projects themselves rather than their whole groups, so a group shared at Developer, or a project next to one the account maintains, stays out: the Hub can register a webhook on everything cataloged. Onboarding is still done in GitLab, by sharing a group or project with the account's group at Maintainer. `exclude_groups` and the other filters still apply, and `include_groups` takes precedence when set.
+
+### Previewing a run
+
+`main.sh --dry-run` makes the same read-only API calls as a scheduled run, writes nothing to the catalog, and prints how many components each top-level group would contribute, with no project names. Run it from a checkout of this repository with the cataloger's token in your environment, passing inputs as `LUNAR_VAR_<INPUT>`:
+
+```bash
+export LUNAR_SECRET_GL_TOKEN=...   # the cataloger's token, from your secret store
+docker run --rm -e LUNAR_SECRET_GL_TOKEN \
+  -e LUNAR_VAR_GITLAB_HOST=gitlab.acme.com -e LUNAR_VAR_DISCOVERY=projects \
+  -v "$PWD/catalogers/gitlab:/cataloger:ro" --entrypoint bash \
+  earthly/lunar-lib:base-main /cataloger/main.sh --dry-run
+```
+
 ### Advanced configuration
 
 ```yaml
@@ -269,7 +296,7 @@ This cataloger reads the GitLab REST API (`/api/v4`) with `curl`, authenticating
 
 ### Discovery and scale
 
-Two steps per run. First, `/groups?top_level_only=true&min_access_level=40` lists the top-level groups where the account holds at least the maintainer role — only groups it is a member of, not every group on the instance. That level is fixed rather than configurable on purpose: maintainer is what the Hub itself requires of the GitLab service account, and group membership at that level is how the Hub decides what to serve, so the cataloger discovers exactly the groups the Hub can work with. Cataloging a group below it would create components whose webhooks can never be registered, which show up and then sit at zero checks forever. Then each group's projects are listed from `/groups/:id/projects?include_subgroups=true`, which covers the whole subtree in one pass, so subgroups are never enumerated separately. `include_groups` skips straight to that second step — GitLab takes a URL-encoded path wherever it takes a group ID.
+Two steps per run. First, `/groups?top_level_only=true&min_access_level=40` lists the top-level groups where the account holds at least the maintainer role — only groups it is a member of, not every group on the instance. That level is fixed rather than configurable on purpose: maintainer is what the Hub itself requires of the GitLab service account, and group membership at that level is how the Hub decides what to serve, so the cataloger discovers exactly the groups the Hub can work with. Cataloging a group below it would create components whose webhooks can never be registered, which show up and then sit at zero checks forever. Then each group's projects are listed from `/groups/:id/projects?include_subgroups=true`, which covers the whole subtree in one pass, so subgroups are never enumerated separately. `include_groups` skips straight to that second step — GitLab takes a URL-encoded path wherever it takes a group ID. With `discovery: "projects"` there is one step instead: a keyset walk of `/projects?min_access_level=40`, which counts effective access rather than direct membership, and those projects are the ones cataloged.
 
 Project listing uses **keyset pagination** (`order_by=id&sort=desc` plus `id_before`), walking newest-first until a page comes back empty. Descending is the endpoint's default order; ascending has timed out server-side (HTTP 500) even on small groups. There is no configured ceiling on the number of projects or groups: a cap that silences itself is worse than a long run, so the cataloger pages until GitLab says there are no more.
 

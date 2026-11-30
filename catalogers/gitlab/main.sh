@@ -3,6 +3,11 @@ set -euo pipefail
 
 # GitLab Cataloger — discovers the groups the service account maintains and
 # catalogs their projects, including subgroups, as Lunar components.
+#
+# `main.sh --dry-run` runs everything except the catalog writes and prints what
+# would be cataloged, by top-level group. The Hub never passes it.
+DRY_RUN=false
+[ "${1:-}" = "--dry-run" ] && DRY_RUN=true
 
 # Inputs. Every one repeats its manifest default, because `lunar cataloger dev`
 # runs in a sanitized env that does not apply manifest defaults.
@@ -20,6 +25,7 @@ INCLUDE_ARCHIVED="${LUNAR_VAR_INCLUDE_ARCHIVED:-false}"
 INCLUDE_FORKS="${LUNAR_VAR_INCLUDE_FORKS:-true}"
 INCLUDE_PERSONAL_NAMESPACES="${LUNAR_VAR_INCLUDE_PERSONAL_NAMESPACES:-false}"
 INCLUDE_GROUPS="${LUNAR_VAR_INCLUDE_GROUPS:-}"
+DISCOVERY="${LUNAR_VAR_DISCOVERY:-groups}"
 EXCLUDE_GROUPS="${LUNAR_VAR_EXCLUDE_GROUPS:-}"
 INCLUDE_PROJECTS="${LUNAR_VAR_INCLUDE_PROJECTS:-}"
 EXCLUDE_PROJECTS="${LUNAR_VAR_EXCLUDE_PROJECTS:-}"
@@ -57,6 +63,11 @@ if [ -z "$GL_TOKEN" ]; then
     exit 1
 fi
 
+case "$DISCOVERY" in
+    groups|projects) ;;
+    *) echo "Error: discovery must be \"groups\" or \"projects\", got \"$DISCOVERY\"" >&2; exit 1 ;;
+esac
+
 WORK=/tmp/gitlab-cataloger
 rm -rf "$WORK"; mkdir -p "$WORK"
 
@@ -66,6 +77,8 @@ echo "Include archived: $INCLUDE_ARCHIVED"
 echo "Include forks: $INCLUDE_FORKS"
 echo "Include personal namespaces: $INCLUDE_PERSONAL_NAMESPACES"
 [ -n "$INCLUDE_GROUPS" ] && echo "Configured groups: $INCLUDE_GROUPS"
+[ -z "$INCLUDE_GROUPS" ] && echo "Discovery: $DISCOVERY"
+[ "$DRY_RUN" = "true" ] && echo "Dry run: nothing will be written to the catalog"
 [ -n "$EXCLUDE_GROUPS" ] && echo "Excluded groups: $EXCLUDE_GROUPS"
 [ -n "$INCLUDE_PROJECTS" ] && echo "Include patterns: $INCLUDE_PROJECTS"
 [ -n "$EXCLUDE_PROJECTS" ] && echo "Exclude patterns: $EXCLUDE_PROJECTS"
@@ -118,12 +131,14 @@ log_failure() {
 # HTTP 500. That entity is lighter but has no fork or archived details, so
 # GL_SIMPLE tells the caller which kind of page it got.
 SIMPLE_USABLE=true
+API_REQUESTS=0
 gl_api() {
     local path="$1" out="$2"
     local attempt=1 backoff=$INITIAL_BACKOFF code last_id hdr="$WORK/hdr" err="$WORK/curl.err"
     GL_SIMPLE=false
 
     while [ "$attempt" -le "$MAX_RETRIES" ]; do
+        API_REQUESTS=$((API_REQUESTS + 1))
         # Cleared first: curl leaves -o untouched when no response arrives, and
         # a stale file would be logged as this attempt's.
         : > "$out"; : > "$hdr"
@@ -358,6 +373,9 @@ if [ -n "$INCLUDE_GROUPS" ]; then
         exit 1
     fi
     echo "Using $GROUP_COUNT configured group(s), skipping discovery: $(tr '\n' ' ' < "$WORK/groups.txt")"
+elif [ "$DISCOVERY" = "projects" ]; then
+    # The groups come from the project walk below, after the group sweep.
+    GROUP_COUNT=0
 else
     # /groups ignores id_after (verified against gitlab.com), so this endpoint is
     # offset-paginated. Bounded by group count rather than project count, so paging
@@ -380,7 +398,7 @@ else
         # Nothing to report is not the same as "the estate is empty" — the token may
         # have lost its memberships. Writing an empty catalog here would retire
         # every component, so refuse instead.
-        echo "Error: no top-level groups on $GITLAB_HOST are visible to the token at maintainer or above. Refusing to write an empty catalog. Set include_groups to name the groups if the token cannot list groups." >&2
+        echo "Error: no top-level groups on $GITLAB_HOST list the token's account as a direct maintainer or owner. Refusing to write an empty catalog. If the account gets its access through an invited group or a subgroup, set discovery to \"projects\"; or name the groups in include_groups." >&2
         exit 1
     fi
 fi
@@ -388,7 +406,7 @@ fi
 # Drop excluded groups before enumerating them, so their listing call is never
 # made. A subgroup of a tree we still enumerate cannot be skipped here —
 # include_subgroups returns it regardless — so it is filtered in the transform.
-if [ -s "$WORK/exclude-groups.txt" ]; then
+if [ -s "$WORK/exclude-groups.txt" ] && [ -s "$WORK/groups.txt" ]; then
     kept=0
     : > "$WORK/groups-kept.txt"
     while IFS= read -r group; do
@@ -418,6 +436,11 @@ ARCHIVED_PARAM=""
 [ "$INCLUDE_ARCHIVED" != "true" ] && ARCHIVED_PARAM="&archived=false"
 SIMPLE_PAGES=0
 
+# One row per listed project, whichever listing it came from; $g is the group
+# it is cataloged under.
+# shellcheck disable=SC2016  # $g is a jq variable
+ROW_JQ='def row($g): {id, path_with_namespace, description, topics: (.topics // .tag_list // []), archived, visibility, default_branch, group: $g, namespace_kind: .namespace.kind, pending_deletion: ((.marked_for_deletion_on // .marked_for_deletion_at) != null), is_fork: has("forked_from_project"), forked_from: (.forked_from_project.path_with_namespace // null)};'
+
 : > "$WORK/projects.ndjson"
 while IFS= read -r group; do
     [ -z "$group" ] && continue
@@ -435,7 +458,7 @@ while IFS= read -r group; do
         [ "$n" -eq 0 ] && break
         [ "$GL_SIMPLE" = "true" ] && SIMPLE_PAGES=$((SIMPLE_PAGES + 1))
         [ -n "$DEBUG_REGEX" ] && debug_capture "$WORK/proj-page.json" "$group"
-        jq -c --arg g "$group" '.[] | {id, path_with_namespace, description, topics: (.topics // .tag_list // []), archived, visibility, default_branch, group: $g, namespace_kind: .namespace.kind, pending_deletion: ((.marked_for_deletion_on // .marked_for_deletion_at) != null), is_fork: has("forked_from_project"), forked_from: (.forked_from_project.path_with_namespace // null)}' \
+        jq -c --arg g "$group" "$ROW_JQ"' .[] | row($g)' \
             "$WORK/proj-page.json" >> "$WORK/projects.ndjson"
         cursor=$(jq -r '.[-1].id' "$WORK/proj-page.json")
         pages=$((pages + 1))
@@ -449,6 +472,44 @@ done < "$WORK/groups.txt"
 if [ -n "$INCLUDE_GROUPS" ] && [ -s "$WORK/projects.ndjson" ]; then
     jq -s -c 'unique_by(.id) | .[]' "$WORK/projects.ndjson" > "$WORK/projects-unique.ndjson"
     mv "$WORK/projects-unique.ndjson" "$WORK/projects.ndjson"
+fi
+
+# discovery: projects. Unlike /groups, /projects?min_access_level counts
+# effective access: a direct membership, a parent group, an invited group or a
+# project share. Cataloging the maintained projects themselves, rather than
+# their whole groups, also leaves out the projects whose webhooks the Hub
+# could not register.
+if [ -z "$INCLUDE_GROUPS" ] && [ "$DISCOVERY" = "projects" ]; then
+    echo "Discovering every project the account maintains (maintainer or above, however granted)..."
+    cursor=""
+    pages=0
+    while :; do
+        gl_api "/projects?min_access_level=${MIN_ACCESS_LEVEL}&simple=false&per_page=${PER_PAGE}&order_by=id&sort=desc${cursor:+&id_before=${cursor}}${ARCHIVED_PARAM}" \
+            "$WORK/maintained-page.json"
+        n=$(jq 'length' "$WORK/maintained-page.json")
+        [ "$n" -eq 0 ] && break
+        [ "$GL_SIMPLE" = "true" ] && SIMPLE_PAGES=$((SIMPLE_PAGES + 1))
+        [ -n "$DEBUG_REGEX" ] && debug_capture "$WORK/maintained-page.json" "maintained projects"
+        # Personal namespaces stay behind include_personal_namespaces, as in group discovery.
+        jq -c "$ROW_JQ"' .[] | select(.namespace.kind == "group") | row(.path_with_namespace | split("/")[0])' \
+            "$WORK/maintained-page.json" >> "$WORK/projects.ndjson"
+        next=$(jq -r '.[-1].id' "$WORK/maintained-page.json")
+        if [ -n "$cursor" ] && [ "$next" -ge "$cursor" ]; then
+            echo "Error: paging /projects did not move past id $cursor; aborting rather than looping." >&2
+            exit 1
+        fi
+        cursor="$next"
+        pages=$((pages + 1))
+    done
+    MAINTAINED=$(wc -l < "$WORK/projects.ndjson" | tr -d ' ')
+    if [ "$MAINTAINED" -eq 0 ]; then
+        echo "Error: the token's account maintains no group projects on $GITLAB_HOST. Refusing to write an empty catalog." >&2
+        exit 1
+    fi
+    jq -r '.group' "$WORK/projects.ndjson" | sort -u \
+        | while IFS= read -r group; do group_excluded "$group" || printf '%s\n' "$group"; done > "$WORK/groups.txt"
+    GROUP_COUNT=$(wc -l < "$WORK/groups.txt" | tr -d ' ')
+    echo "  $MAINTAINED maintained project(s) over $pages page(s), in $GROUP_COUNT top-level group(s) after exclusions: $(tr '\n' ' ' < "$WORK/groups.txt")"
 fi
 
 # Personal (user) namespaces are invisible to the group sweep by construction —
@@ -469,8 +530,7 @@ if [ "$INCLUDE_PERSONAL_NAMESPACES" = "true" ]; then
         [ -n "$DEBUG_REGEX" ] && debug_capture "$WORK/personal-page.json" "personal namespaces"
         # Keep only user namespaces: the group projects in this listing are the
         # ones the group sweep already has, and re-adding them would duplicate.
-        jq -c '.[] | select(.namespace.kind == "user")
-               | {id, path_with_namespace, description, topics: (.topics // .tag_list // []), archived, visibility, default_branch, group: .namespace.full_path, namespace_kind: .namespace.kind, pending_deletion: ((.marked_for_deletion_on // .marked_for_deletion_at) != null), is_fork: has("forked_from_project"), forked_from: (.forked_from_project.path_with_namespace // null)}' \
+        jq -c "$ROW_JQ"' .[] | select(.namespace.kind == "user") | row(.namespace.full_path)' \
             "$WORK/personal-page.json" >> "$WORK/projects.ndjson"
         cursor=$(jq -r '.[-1].id' "$WORK/personal-page.json")
         pages=$((pages + 1))
@@ -590,6 +650,21 @@ echo "Components after filtering: $TOTAL"
 # A subshell on the left of ||, so nothing in the report can fail the run.
 if [ -n "$DEBUG_REGEX" ]; then
     ( debug_report ) || echo "Warning: the debug_projects report failed; the catalog is unaffected" >&2
+fi
+
+# Counts per top-level group and the group paths, never project names, so the
+# output can be shared as is.
+if [ "$DRY_RUN" = "true" ]; then
+    echo "Dry run: $API_REQUESTS API request(s), nothing written to the catalog."
+    echo "Would catalog $TOTAL component(s), by top-level group:"
+    jq -r --arg host "$GITLAB_HOST" '
+        map(if .value.meta.namespace_kind == "user" then "(personal namespaces)"
+            else .key | ltrimstr($host + "/") | split("/")[0] end)
+        | group_by(.) | .[] | "  \(.[0]): \(length)"' "$WORK/entries.json"
+    echo "Top-level groups: $(jq -r --arg host "$GITLAB_HOST" '
+        [.[] | select(.value.meta.namespace_kind != "user") | .key | ltrimstr($host + "/") | split("/")[0]]
+        | unique | join(",") | if . == "" then "(none)" else . end' "$WORK/entries.json")"
+    exit 0
 fi
 
 if [ "$TOTAL" -eq 0 ]; then
