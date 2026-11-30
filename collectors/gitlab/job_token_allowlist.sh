@@ -22,16 +22,16 @@ if [ "$HOST" != "$GITLAB_HOST" ]; then
   exit 0
 fi
 
-# GL_JOB_TOKEN_SCOPE_TOKEN is for a fine-grained token limited to these reads; a
+# GL_ALLOWLIST_TOKEN is for a fine-grained token limited to these reads; a
 # read_api token on a Maintainer could also read the project's CI/CD variables.
-if [ -n "${LUNAR_SECRET_GL_JOB_TOKEN_SCOPE_TOKEN:-}" ]; then
-  TOKEN="$LUNAR_SECRET_GL_JOB_TOKEN_SCOPE_TOKEN"
-  TOKEN_NAME=GL_JOB_TOKEN_SCOPE_TOKEN
+if [ -n "${LUNAR_SECRET_GL_ALLOWLIST_TOKEN:-}" ]; then
+  TOKEN="$LUNAR_SECRET_GL_ALLOWLIST_TOKEN"
+  TOKEN_NAME=GL_ALLOWLIST_TOKEN
 elif [ -n "${LUNAR_SECRET_GL_TOKEN:-}" ]; then
   TOKEN="$LUNAR_SECRET_GL_TOKEN"
   TOKEN_NAME=GL_TOKEN
 else
-  echo "Error: LUNAR_SECRET_GL_TOKEN is not set. Configure the GL_TOKEN secret (or GL_JOB_TOKEN_SCOPE_TOKEN) for this collector." >&2
+  echo "Error: LUNAR_SECRET_GL_TOKEN is not set. Configure the GL_TOKEN secret (or GL_ALLOWLIST_TOKEN) for this collector." >&2
   exit 1
 fi
 
@@ -107,7 +107,7 @@ CHECKED_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 case "$GL_CODE" in
   200) ;;
   403)
-    echo "GitLab denied the job token scope read for ${PROJECT_PATH} (HTTP 403): ${TOKEN_NAME}'s user isn't a Maintainer. Recording it as unknown. If you grant the role, use a fine-grained token in GL_JOB_TOKEN_SCOPE_TOKEN: a read_api token on a Maintainer can also read CI/CD variables." >&2
+    echo "GitLab denied the job token scope read for ${PROJECT_PATH} (HTTP 403): ${TOKEN_NAME}'s user isn't a Maintainer. Recording it as unknown. If you grant the role, use a fine-grained token in GL_ALLOWLIST_TOKEN: a read_api token on a Maintainer can also read CI/CD variables." >&2
     collect "$(jq -n --arg at "$CHECKED_AT" '{error: "forbidden", checked_at: $at}')"
     exit 0
     ;;

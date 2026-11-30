@@ -96,9 +96,9 @@ collectors:
       gitlab_host: gitlab.example.com
 ```
 
-GitLab shows this setting only to Maintainers, and a `read_api` token on a Maintainer can also read the project's CI/CD variables. On GitLab 19.2+, use a fine-grained personal access token from a Maintainer with only **Job Token Scope: Read** and **Job Token Scope Allowlist: Read**, which cover these three reads, and set it as `GL_JOB_TOKEN_SCOPE_TOKEN`; this sub-collector then uses it instead of `GL_TOKEN`. Every collector gets every collector secret, so the token's scope is what limits it, not the separate secret.
+GitLab shows this setting only to Maintainers, and a `read_api` token on a Maintainer can also read the project's CI/CD variables. On GitLab 19.2+, use a fine-grained personal access token from a Maintainer with only **Job Token Scope: Read** and **Job Token Scope Allowlist: Read**, which cover these three reads, and set it as `GL_ALLOWLIST_TOKEN`; this sub-collector then uses it instead of `GL_TOKEN`. Every collector gets every collector secret, so the token's scope is what limits it, not the separate secret.
 
-Before rolling it out, run the same read against one project with the token the collector will use (`GL_JOB_TOKEN_SCOPE_TOKEN` if set, else `GL_TOKEN`). `HTTP 200` with `inbound_enabled` in the body means it will work; `HTTP 403` means the token's user isn't a Maintainer there:
+Before rolling it out, run the same read against one project with the token the collector will use (`GL_ALLOWLIST_TOKEN` if set, else `GL_TOKEN`). `HTTP 200` with `inbound_enabled` in the body means it will work; `HTTP 403` means the token's user isn't a Maintainer there:
 
 ```bash
 curl -s -w '\nHTTP %{http_code}\n' -H "PRIVATE-TOKEN: $TOKEN" \
