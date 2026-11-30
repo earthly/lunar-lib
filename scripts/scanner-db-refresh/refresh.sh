@@ -30,7 +30,7 @@ log() { echo "[$TAG] $*" >&2; }
 fail() { log "FAIL: $*"; exit 1; }
 
 TOKEN=$(curl -fsS "https://auth.docker.io/token?service=registry.docker.io&scope=repository:$REPO:pull" | jq -r .token)
-ACCEPT='application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json'
+ACCEPT='application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json'
 registry() { curl -fsSL -H "Authorization: Bearer $TOKEN" -H "Accept: $ACCEPT" "https://registry-1.docker.io/v2/$REPO/$1"; }
 
 # HEAD, which Docker Hub doesn't count as a pull.
@@ -54,8 +54,16 @@ newest_refresh_tag() {
 # release branch afterwards never becomes the base.
 LAST=$(newest_refresh_tag)
 if [ -n "$LAST" ]; then
-  BASE=$(registry "manifests/$LAST" | jq -r .config.digest | xargs -I{} curl -fsSL -H "Authorization: Bearer $TOKEN" \
-    "https://registry-1.docker.io/v2/$REPO/blobs/{}" | jq -r --arg l "$BASE_LABEL" '.config.Labels[$l] // empty')
+  MANIFEST=$(registry "manifests/$LAST")
+  # Docker 29 pushes the refresh as an index of the image and a provenance
+  # attestation; the label is on the linux/amd64 image.
+  if jq -e .manifests <<<"$MANIFEST" >/dev/null; then
+    IMAGE=$(jq -r '[.manifests[] | select(.platform.os == "linux" and .platform.architecture == "amd64")][0].digest // empty' <<<"$MANIFEST")
+    [ -n "$IMAGE" ] || fail "$LAST has no linux/amd64 image"
+    MANIFEST=$(registry "manifests/$IMAGE")
+  fi
+  BASE=$(curl -fsSL -H "Authorization: Bearer $TOKEN" "https://registry-1.docker.io/v2/$REPO/blobs/$(jq -r .config.digest <<<"$MANIFEST")" |
+    jq -r --arg l "$BASE_LABEL" '.config.Labels[$l] // empty')
   [ -n "$BASE" ] || fail "$LAST has no $BASE_LABEL label"
   CURRENT=$(remote_digest "$TAG")
   [ "$CURRENT" = "$BASE" ] || log "warning: $TAG now points at $CURRENT; refreshing the release-day image $BASE"
