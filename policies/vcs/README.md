@@ -79,7 +79,7 @@ This policy reads from the following Component JSON paths:
 | `.vcs.pr.commits[]` | array | The PR's commits with `signature.verified` and `signature.reason` |
 | `.vcs.release_range` | object | Commits since the previous release tag, each with its merged `pull_request` when there is one |
 | `.vcs.provider` | string | `github` or `gitlab`, read only to name the collector in a rerun hint |
-| `.vcs.job_token_allowlist` | object | GitLab's CI/CD job token allowlist: `enabled`, or `error` when GitLab didn't say |
+| `.vcs.job_token_allowlist` | object | GitLab's CI/CD job token allowlist: `status`, and `enabled` when `status` is `ok` |
 
 **Note:** This policy requires a VCS collector (such as `github` or `gitlab`) that populates the `.vcs` data.
 

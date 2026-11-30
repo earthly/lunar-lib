@@ -41,10 +41,10 @@ This collector writes to the following Component JSON paths:
 
 | Path | Type | Description |
 |------|------|-------------|
-| `.vcs.job_token_allowlist.enabled` | boolean | `true`: only projects and groups on the allowlist can access this project with a CI/CD job token. `false`: any project's job token can. GitLab's effective `inbound_enabled`, so also `true` when an administrator enforces the allowlist instance-wide |
+| `.vcs.job_token_allowlist.status` | string | `ok` when GitLab answered; `forbidden` (HTTP 403, the token's user isn't a Maintainer) or `not_found` (HTTP 404) when it didn't. Every record has it, and the newest record's wins, so read it before `enabled` |
+| `.vcs.job_token_allowlist.enabled` | boolean | When `status` is `ok`. `true`: only projects and groups on the allowlist can access this project with a CI/CD job token. `false`: any project's job token can. GitLab's effective `inbound_enabled`, so also `true` when an administrator enforces the allowlist instance-wide |
 | `.vcs.job_token_allowlist.projects` | number | Other projects on the allowlist, not counting this one. Only when `enabled`, and left out when the list can't be read |
 | `.vcs.job_token_allowlist.groups` | number | Groups on the allowlist; each covers every project under it. Only when `enabled`, and left out when the list can't be read |
-| `.vcs.job_token_allowlist.error` | string | Present instead of `enabled` when GitLab didn't say: `forbidden` (HTTP 403, the token's user isn't a Maintainer) or `not_found` (HTTP 404) |
 | `.vcs.job_token_allowlist.checked_at` | string | When GitLab was asked (UTC). The setting can change without a commit |
 
 ## Collectors
@@ -123,7 +123,7 @@ curl -s -w '\nHTTP %{http_code}\n' -H "PRIVATE-TOKEN: $TOKEN" \
   "https://gitlab.example.com/api/v4/projects/<project-id>/job_token_scope"
 ```
 
-A `403` or `404` is recorded in `.error`. A `401`, `429`, `5xx`, network failure or unreadable answer records nothing and fails the run, so a bad token or an outage never replaces an earlier result. On push, projects without recent commits need a one-off `lunar collector run --all --collector gitlab-job-tokens.job-token-allowlist --only-code`; `job-token-allowlist-cron` covers them on its schedule instead.
+A `403` or `404` is recorded in `.status`. A `401`, `429`, `5xx`, network failure or unreadable answer records nothing and fails the run, so a bad token or an outage never replaces an earlier result. On push, projects without recent commits need a one-off `lunar collector run --all --collector gitlab-job-tokens.job-token-allowlist --only-code`; `job-token-allowlist-cron` covers them on its schedule instead.
 
 The allowlist says who may reach a project, not what the project depends on. Where it's off, it says nothing about which projects use job tokens against the project, and those are the projects turning it on would break; the project's job token authentication log (GitLab 17.6+) shows them. Job tokens can still read some resources of public or internal projects that aren't on the list, and other token types aren't affected by it.
 

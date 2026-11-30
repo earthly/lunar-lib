@@ -10,9 +10,11 @@ set -euo pipefail
 # allowlist), with one read: GET /projects/:id/job_token_scope -> inbound_enabled.
 #
 # GitLab answers only Maintainers, so a denied read is common. 403 and 404 are
-# stable per project and are recorded as .error, never as enabled or disabled.
+# stable per project and are recorded in .status, never as enabled or disabled.
 # 401, 429, 5xx, network failures and unreadable answers write nothing and exit
 # 1: a bad token or an outage must not replace an earlier good result.
+# Every record carries .status because Lunar merges the push and -cron records
+# key by key, newest last: the newest read's status must override an older one.
 
 GITLAB_HOST="${LUNAR_VAR_GITLAB_HOST:-gitlab.com}"
 HOST="${LUNAR_COMPONENT_ID%%/*}"
@@ -108,12 +110,12 @@ case "$GL_CODE" in
   200) ;;
   403)
     echo "GitLab denied the job token scope read for ${PROJECT_PATH} (HTTP 403): ${TOKEN_NAME}'s user isn't a Maintainer. Recording it as unknown. If you grant the role, use a fine-grained token in GL_ALLOWLIST_TOKEN: a read_api token on a Maintainer can also read CI/CD variables." >&2
-    collect "$(jq -n --arg at "$CHECKED_AT" '{error: "forbidden", checked_at: $at}')"
+    collect "$(jq -n --arg at "$CHECKED_AT" '{status: "forbidden", checked_at: $at}')"
     exit 0
     ;;
   404)
     echo "GitLab returned 404 for ${PROJECT_PATH}: the project is gone or the token can't see it. Recording it as unknown." >&2
-    collect "$(jq -n --arg at "$CHECKED_AT" '{error: "not_found", checked_at: $at}')"
+    collect "$(jq -n --arg at "$CHECKED_AT" '{status: "not_found", checked_at: $at}')"
     exit 0
     ;;
   401)
@@ -134,7 +136,7 @@ ENABLED=$(printf '%s' "$GL_BODY" | jq -r 'if type == "object" and (.inbound_enab
 case "$ENABLED" in
   false)
     echo "Job token allowlist is off for ${PROJECT_PATH}." >&2
-    collect "$(jq -n --arg at "$CHECKED_AT" '{enabled: false, checked_at: $at}')"
+    collect "$(jq -n --arg at "$CHECKED_AT" '{status: "ok", enabled: false, checked_at: $at}')"
     exit 0
     ;;
   true) ;;
@@ -165,7 +167,7 @@ fi
 
 echo "Job token allowlist is on for ${PROJECT_PATH} (other projects: ${PROJECT_COUNT}, groups: ${GROUP_COUNT})." >&2
 collect "$(jq -n --argjson projects "$PROJECT_COUNT" --argjson groups "$GROUP_COUNT" --arg at "$CHECKED_AT" '
-  {enabled: true}
+  {status: "ok", enabled: true}
   + (if $projects != null then {projects: $projects} else {} end)
   + (if $groups != null then {groups: $groups} else {} end)
   + {checked_at: $at}')"

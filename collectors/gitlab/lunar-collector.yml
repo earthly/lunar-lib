@@ -80,7 +80,7 @@ collectors:
       can access it (the CI/CD job token allowlist under Settings > CI/CD >
       Job token permissions) and, when it does, how many projects and groups
       the allowlist holds. Writes .vcs.job_token_allowlist. GitLab shows the
-      setting only to Maintainers: a 403 or 404 is recorded in .error, never
+      setting only to Maintainers: a 403 or 404 is recorded in .status, never
       as enabled or disabled. Runs on the default branch.
     mainBash: job_token_allowlist.sh
     runs_on: [default-branch]
@@ -204,6 +204,7 @@ example_component_json: |
         ]
       },
       "job_token_allowlist": {
+        "status": "ok",
         "enabled": true,
         "projects": 2,
         "groups": 1,

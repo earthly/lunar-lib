@@ -1,6 +1,6 @@
 from lunar_policy import Check, variable_or_default
 
-# Why the setting couldn't be read, by the gitlab collector's .error value.
+# Why the setting couldn't be read, by the gitlab collector's .status value.
 UNKNOWN_CAUSES = {
     "forbidden": "GitLab denied the read (HTTP 403); it shows this setting only to project Maintainers",
     "not_found": "GitLab returned 404; the project is gone or the collector's token can't see it",
@@ -29,10 +29,14 @@ def main(node=None):
         if not isinstance(data, dict):
             c.skip("Job token allowlist status unknown: .vcs.job_token_allowlist is not an object.")
 
-        # An unreadable setting is unknown: it must neither pass nor fail.
-        error = data.get("error")
-        if error is not None:
-            cause = UNKNOWN_CAUSES.get(error, f"the collector recorded '{error}'")
+        # Every record carries status, and the push and -cron records merge newest
+        # last, so status is the newest read's. Anything but "ok" is unknown.
+        status = data.get("status")
+        if status != "ok":
+            if status is None:
+                cause = ".vcs.job_token_allowlist has no status"
+            else:
+                cause = UNKNOWN_CAUSES.get(status, f"the collector recorded '{status}'")
             c.skip(f"Job token allowlist status unknown: {cause}.")
 
         enabled = data.get("enabled")

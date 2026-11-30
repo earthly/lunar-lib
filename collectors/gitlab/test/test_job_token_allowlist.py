@@ -201,7 +201,7 @@ class JobTokenAllowlistTest(unittest.TestCase):
         self.route(GROUPS, ok([{"id": 100, "full_path": "acme/infra"}]))
         result = self.run_script()
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(self.written(), {"enabled": True, "projects": 2, "groups": 1})
+        self.assertEqual(self.written(), {"status": "ok", "enabled": True, "projects": 2, "groups": 1})
         self.assertEqual(self.paths(), [SCOPE,
                                         ALLOWLIST + "?per_page=100&page=1",
                                         GROUPS + "?per_page=100&page=1"])
@@ -213,14 +213,14 @@ class JobTokenAllowlistTest(unittest.TestCase):
         self.route(GROUPS, ok([]))
         result = self.run_script()
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(self.written(), {"enabled": True, "projects": 0, "groups": 0})
+        self.assertEqual(self.written(), {"status": "ok", "enabled": True, "projects": 0, "groups": 0})
 
     def test_disabled_reads_no_lists(self):
         # Entries left over from before the toggle went off don't count: GitLab ignores them.
         self.route(SCOPE, ok({"inbound_enabled": False, "outbound_enabled": True}))
         result = self.run_script()
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(self.written(), {"enabled": False})
+        self.assertEqual(self.written(), {"status": "ok", "enabled": False})
         self.assertEqual(self.paths(), [SCOPE])
 
     def test_counts_every_page(self):
@@ -231,7 +231,7 @@ class JobTokenAllowlistTest(unittest.TestCase):
         self.route(GROUPS, ok([]))
         result = self.run_script()
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(self.written(), {"enabled": True, "projects": 100, "groups": 0})
+        self.assertEqual(self.written(), {"status": "ok", "enabled": True, "projects": 100, "groups": 0})
 
     def test_five_full_pages_leave_the_count_out(self):
         self.route(SCOPE, ok({"inbound_enabled": True}))
@@ -239,7 +239,7 @@ class JobTokenAllowlistTest(unittest.TestCase):
         self.route(GROUPS, ok([]))
         result = self.run_script()
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(self.written(), {"enabled": True, "groups": 0})
+        self.assertEqual(self.written(), {"status": "ok", "enabled": True, "groups": 0})
         self.assertEqual(self.paths().count(SCOPE), 1)
         self.assertEqual(len([p for p in self.paths() if p.startswith(ALLOWLIST + "?")]), 5)
 
@@ -249,7 +249,7 @@ class JobTokenAllowlistTest(unittest.TestCase):
         self.route(SCOPE, (403, {"message": "403 Forbidden"}, {}))
         result = self.run_script()
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(self.written(), {"error": "forbidden"})
+        self.assertEqual(self.written(), {"status": "forbidden"})
         self.assertEqual(self.paths(), [SCOPE])  # not retried
         self.assertIn("Maintainer", result.stderr)
 
@@ -257,7 +257,7 @@ class JobTokenAllowlistTest(unittest.TestCase):
         self.route(SCOPE, (404, {"message": "404 Project Not Found"}, {}))
         result = self.run_script()
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(self.written(), {"error": "not_found"})
+        self.assertEqual(self.written(), {"status": "not_found"})
         self.assertEqual(self.paths(), [SCOPE])
 
     # --- unknown, nothing written ------------------------------------------
@@ -284,7 +284,7 @@ class JobTokenAllowlistTest(unittest.TestCase):
         self.route(SCOPE, (500, "boom", {}), ok({"inbound_enabled": False}))
         result = self.run_script()
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(self.written(), {"enabled": False})
+        self.assertEqual(self.written(), {"status": "ok", "enabled": False})
         self.assertEqual(self.paths(), [SCOPE] * 2)
 
     def test_rate_limit_waits_retry_after(self):
@@ -292,7 +292,7 @@ class JobTokenAllowlistTest(unittest.TestCase):
         result = self.run_script()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.sleeps(), ["7"])
-        self.assertEqual(self.written(), {"enabled": False})
+        self.assertEqual(self.written(), {"status": "ok", "enabled": False})
 
     def test_retry_after_is_capped(self):
         self.route(SCOPE, (429, "Retry later", {"Retry-After": "3600"}))
@@ -336,7 +336,7 @@ class JobTokenAllowlistTest(unittest.TestCase):
         self.route(GROUPS, ok([{"id": 100}, {"id": 101}]))
         result = self.run_script()
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(self.written(), {"enabled": True, "groups": 2})
+        self.assertEqual(self.written(), {"status": "ok", "enabled": True, "groups": 2})
 
     def test_non_list_count_is_left_out(self):
         self.route(SCOPE, ok({"inbound_enabled": True}))
@@ -344,7 +344,7 @@ class JobTokenAllowlistTest(unittest.TestCase):
         self.route(GROUPS, ok({"message": "unexpected"}))
         result = self.run_script()
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(self.written(), {"enabled": True, "projects": 0})
+        self.assertEqual(self.written(), {"status": "ok", "enabled": True, "projects": 0})
 
     # --- addressing -----------------------------------------------------------
 
@@ -359,7 +359,7 @@ class JobTokenAllowlistTest(unittest.TestCase):
                 self.route(enc + "/groups_allowlist", ok([]))
                 result = self.run_script(meta=meta)
                 self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertEqual(self.written(), {"enabled": True, "projects": 1, "groups": 0})
+                self.assertEqual(self.written(), {"status": "ok", "enabled": True, "projects": 1, "groups": 0})
                 self.assertEqual(self.paths()[0], enc)
 
     def test_project_count_left_out_when_self_is_not_listed(self):
@@ -370,7 +370,7 @@ class JobTokenAllowlistTest(unittest.TestCase):
         self.route(enc + "/groups_allowlist", ok([{"id": 100}]))
         result = self.run_script(meta=None)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(self.written(), {"enabled": True, "groups": 1})
+        self.assertEqual(self.written(), {"status": "ok", "enabled": True, "groups": 1})
 
     def test_numeric_project_id_in_meta(self):
         self.route(SCOPE, ok({"inbound_enabled": False}))
@@ -386,7 +386,7 @@ class JobTokenAllowlistTest(unittest.TestCase):
                 result = self.run_script(LUNAR_SECRET_GL_TOKEN=gl_token,
                                          LUNAR_SECRET_GL_ALLOWLIST_TOKEN=ALLOWLIST_TOKEN)
                 self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertEqual(self.written(), {"enabled": False})
+                self.assertEqual(self.written(), {"status": "ok", "enabled": False})
                 self.assertEqual([r["token"] for r in self.server.requests], [ALLOWLIST_TOKEN])
 
     def test_denied_read_names_the_token_used(self):

@@ -28,6 +28,7 @@ Version control settings (GitHub, GitLab, Bitbucket, etc.).
       ]
     },
     "job_token_allowlist": {
+      "status": "ok",
       "enabled": true,
       "projects": 2,
       "groups": 1,
@@ -78,7 +79,7 @@ Version control settings (GitHub, GitLab, Bitbucket, etc.).
 
 A ruleset's `bypass_actors` is omitted when the collector's token can't see it (GitHub shows it only to callers with write access to the ruleset); `[]` means nobody can bypass.
 
-`.vcs.job_token_allowlist` is GitLab-only and default-branch only. `enabled` is GitLab's `inbound_enabled`; `projects` (excluding the project itself) and `groups` count the allowlist when it's on. GitLab shows the setting only to Maintainers, so when it didn't say, `error` (`forbidden` for 403, `not_found` for 404) appears instead of `enabled`. Treat that as unknown, never as on or off.
+`.vcs.job_token_allowlist` is GitLab-only and default-branch only. `status` is `ok` when GitLab answered, else `forbidden` (403) or `not_found` (404): unknown, never on or off. GitLab shows the setting only to Maintainers. When `ok`, `enabled` is GitLab's `inbound_enabled`, and `projects` (excluding the project itself) and `groups` count the allowlist when it's on. Every record writes `status`, and the push and `-cron` records merge newest last, so read `status` first: an older read's `enabled` can linger after a newer denied read.
 
 ## Key Policy Paths
 
@@ -93,4 +94,5 @@ A ruleset's `bypass_actors` is omitted when the collector's token can't see it (
 - `.vcs.pr.reviews[]` — Reviews submitted before the last push (only in PR context)
 - `.vcs.pr.commits[].signature.verified` — GitHub verified the commit's signature (only in PR context)
 - `.vcs.release_range.commits[].pull_request` — The merged PR that brought a released commit in (default branch only)
-- `.vcs.job_token_allowlist.enabled` — GitLab project accepts CI/CD job tokens only from its allowlist (absent when `.error` is set)
+- `.vcs.job_token_allowlist.status` — `ok`, or why GitLab didn't say (`forbidden`, `not_found`); read it before `enabled`
+- `.vcs.job_token_allowlist.enabled` — GitLab project accepts CI/CD job tokens only from its allowlist (when `status` is `ok`)

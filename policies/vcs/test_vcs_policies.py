@@ -1245,6 +1245,25 @@ def manifest_input_default(name):
     return re.search(r'^    default: "?([^"\n]*)"?$', block.group(1), re.M).group(1)
 
 
+def hub_merge(*records):
+    """Lunar's merge of one component's collection records, oldest first: objects
+    recurse, later scalars win, nulls never clobber, arrays concatenate."""
+    def merge(into, new):
+        for key, value in new.items():
+            if value is None:
+                continue
+            if isinstance(value, dict) and isinstance(into.get(key), dict):
+                merge(into[key], value)
+            elif isinstance(value, list) and isinstance(into.get(key), list):
+                into[key] = into[key] + value
+            else:
+                into[key] = json_copy(value)
+    merged = {}
+    for record in records:
+        merge(merged, record)
+    return merged
+
+
 class TestRequireJobTokenAllowlist(unittest.TestCase):
     """require-job-token-allowlist is opt-in. Once on, enabled passes, disabled
     fails, and anything the collector couldn't read skips — never a pass or a fail."""
@@ -1270,16 +1289,16 @@ class TestRequireJobTokenAllowlist(unittest.TestCase):
         self.assertEqual(default, "false")
         for finished_ in (True, False):
             with self.subTest(workflows_finished=finished_):
-                check = self.run_check({"enabled": False}, finished_=finished_, opt_in=default)
+                check = self.run_check({"status": "ok", "enabled": False}, finished_=finished_, opt_in=default)
                 self.assertEqual([r.result for r in check._results], [CheckStatus.SKIPPED])
                 self.assertIn("require_job_token_allowlist", skip_reason(check))
                 # The script's own default (no LUNAR_VAR at all) is off too.
-                check = self.run_check({"enabled": False}, finished_=finished_, opt_in=None)
+                check = self.run_check({"status": "ok", "enabled": False}, finished_=finished_, opt_in=None)
                 self.assertEqual([r.result for r in check._results], [CheckStatus.SKIPPED])
 
     def test_off_by_default_for_every_state(self):
         # Skips before reading any data, so it never pends during collection either.
-        for scope in ({"enabled": True}, {"enabled": False}, {"error": "forbidden"}, None):
+        for scope in ({"status": "ok", "enabled": True}, {"status": "ok", "enabled": False}, {"status": "forbidden"}, None):
             for finished_ in (True, False):
                 with self.subTest(scope=scope, workflows_finished=finished_):
                     check = self.run_check(scope, finished_=finished_, opt_in=None)
@@ -1289,14 +1308,14 @@ class TestRequireJobTokenAllowlist(unittest.TestCase):
         for raw, on in (("true", True), (" TRUE ", True), ("false", False), ("yes", False),
                         ("1", False), ("", False)):
             with self.subTest(value=raw):
-                check = self.run_check({"enabled": False}, opt_in=raw)
+                check = self.run_check({"status": "ok", "enabled": False}, opt_in=raw)
                 self.assertEqual(check.status == CheckStatus.FAIL, on)
                 self.assertEqual(skip_reason(check) is not None, not on)
 
     def test_enabled_passes(self):
-        for scope in ({"enabled": True, "projects": 2, "groups": 1, "checked_at": "2026-11-23T14:02:11Z"},
-                      {"enabled": True, "projects": 0, "groups": 0},
-                      {"enabled": True}):  # counts unreadable: the setting is still known
+        for scope in ({"status": "ok", "enabled": True, "projects": 2, "groups": 1, "checked_at": "2026-11-23T14:02:11Z"},
+                      {"status": "ok", "enabled": True, "projects": 0, "groups": 0},
+                      {"status": "ok", "enabled": True}):  # counts unreadable: the setting is still known
             with self.subTest(scope=scope):
                 check = self.run_check(scope)
                 self.assertEqual(check.status, CheckStatus.PASS)
@@ -1304,32 +1323,56 @@ class TestRequireJobTokenAllowlist(unittest.TestCase):
 
     def test_disabled_fails_when_opted_in(self):
         # The pilot: opted in at enforcement score, a disabled allowlist still counts against the score.
-        check = self.run_check({"enabled": False, "checked_at": "2026-11-23T14:02:11Z"})
+        check = self.run_check({"status": "ok", "enabled": False, "checked_at": "2026-11-23T14:02:11Z"})
         self.assertEqual(check.status, CheckStatus.FAIL)
         self.assertIn("allowlist is off", check.failure_reasons[0])
         self.assertIn("Only this project and any groups and projects in the allowlist", check.failure_reasons[0])
 
     def test_forbidden_skips_with_cause(self):
-        check = self.run_check({"error": "forbidden", "checked_at": "2026-11-23T14:02:11Z"})
+        check = self.run_check({"status": "forbidden", "checked_at": "2026-11-23T14:02:11Z"})
         self.assertIn("HTTP 403", skip_reason(check))
         self.assertIn("Maintainers", skip_reason(check))
 
     def test_not_found_skips_with_cause(self):
-        self.assertIn("404", skip_reason(self.run_check({"error": "not_found"})))
+        self.assertIn("404", skip_reason(self.run_check({"status": "not_found"})))
 
-    def test_unknown_error_skips(self):
-        self.assertIn("'rate_limited'", skip_reason(self.run_check({"error": "rate_limited"})))
+    def test_unknown_status_skips(self):
+        self.assertIn("'rate_limited'", skip_reason(self.run_check({"status": "rate_limited"})))
 
-    def test_error_wins_over_enabled(self):
-        # Never look compliant when the collector also recorded a denied read.
+    def test_status_wins_over_a_stale_enabled(self):
+        # An older successful read can leave enabled behind; the newest status decides.
         for enabled in (True, False):
             with self.subTest(enabled=enabled):
-                check = self.run_check({"enabled": enabled, "error": "forbidden"})
+                check = self.run_check({"status": "forbidden", "enabled": enabled})
                 self.assertIn("HTTP 403", skip_reason(check))
 
+    def test_newest_read_wins_when_push_and_cron_records_merge(self):
+        """Regression: with both variants, a push-time 403 record merges with a newer
+        cron read. Lunar folds records oldest first, objects recursing and later
+        scalars winning, so the newer status must decide."""
+        forbidden = {"status": "forbidden", "checked_at": "2026-11-30T09:00:00Z"}
+        disabled = {"status": "ok", "enabled": False, "checked_at": "2026-11-30T12:00:00Z"}
+        enabled = {"status": "ok", "enabled": True, "projects": 2, "groups": 1,
+                   "checked_at": "2026-11-30T15:00:00Z"}
+        cases = [
+            ((forbidden, disabled), CheckStatus.FAIL),   # 403 on push, cron reads it off
+            ((disabled, forbidden), CheckStatus.SKIPPED),  # newer read denied: unknown
+            ((enabled, disabled), CheckStatus.FAIL),     # turned off since
+            ((disabled, enabled), CheckStatus.PASS),     # turned on since
+        ]
+        for records, expected in cases:
+            with self.subTest(order=[r["checked_at"] for r in records]):
+                check = self.run_check(hub_merge(*records))
+                if expected == CheckStatus.SKIPPED:
+                    self.assertIn("HTTP 403", skip_reason(check))
+                else:
+                    self.assertIsNone(skip_reason(check))
+                    self.assertEqual(check.status, expected)
+
     def test_malformed_skips(self):
-        for scope in ({"enabled": "true"}, {"enabled": None}, {"enabled": 1}, {}, {"projects": 2},
-                      [], "enabled", True):
+        for scope in ({"status": "ok", "enabled": "true"}, {"status": "ok", "enabled": None},
+                      {"status": "ok", "enabled": 1}, {"status": "ok"}, {"enabled": True},
+                      {}, {"projects": 2}, [], "enabled", True):
             with self.subTest(scope=scope):
                 check = self.run_check(scope)
                 self.assertIn("unknown", skip_reason(check))
