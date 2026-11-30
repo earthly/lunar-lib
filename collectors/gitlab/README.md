@@ -58,6 +58,10 @@ This integration provides the following collectors (use `include` to select a su
 | `branch-protection`  | Collects protected-branch config, MR approval rules, external status checks, and push rules for the default branch, normalized into `.vcs.branch_protection` with `source: "gitlab"`. |
 | `access-permissions` | Collects project members and shared groups (does not expand group memberships).                                                                                      |
 | `job-token-allowlist` | Reads whether the project limits which projects' CI/CD job tokens can access it, and how many projects and groups its allowlist holds. Default branch only; needs a Maintainer's token (see [Job token allowlist](#job-token-allowlist)). |
+| `repository-cron` | `repository` on a schedule instead of on push (see [Scheduled collection](#scheduled-collection)). |
+| `branch-protection-cron` | `branch-protection` on a schedule instead of on push. |
+| `access-permissions-cron` | `access-permissions` on a schedule instead of on push. |
+| `job-token-allowlist-cron` | `job-token-allowlist` on a schedule instead of on push. |
 
 ## Installation
 
@@ -82,6 +86,20 @@ collectors:
 
 A GitLab personal or project access token with `read_api` scope. Used for all GitLab API calls (project settings, protected branches, approval rules, members, and merge-request metadata).
 
+### Scheduled collection
+
+`repository`, `branch-protection`, `access-permissions` and `job-token-allowlist` each have a `-cron` variant that runs the same collection on every component the import matches, on `cron_schedule` (a cron expression in UTC, daily at 08:00 by default). It picks up settings changed without a commit and covers projects with no recent pushes. After a configuration change, Lunar shows no scheduled data until the next run, so a short schedule keeps that gap small. Include one variant of each, not both: Lunar concatenates arrays written by two collectors, so lists such as `.vcs.access.collaborators` would repeat.
+
+```yaml
+collectors:
+  - uses: github://earthly/lunar-lib/collectors/gitlab@v1.0.0
+    on: ["domain:your-domain"]
+    include: [merge-request, repository-cron, branch-protection-cron, access-permissions-cron]
+    with:
+      gitlab_host: gitlab.example.com
+      cron_schedule: "0 */6 * * *"
+```
+
 ### Job token allowlist
 
 `job-token-allowlist` makes one read per project, `GET /projects/:id/job_token_scope` (GitLab 16.0+), and reads the two allowlists only when it's on. It addresses the project by the gitlab cataloger's `meta.project_id` when there is one, so renamed projects still resolve. Import it separately, scoped to the projects you want measured:
@@ -105,7 +123,7 @@ curl -s -w '\nHTTP %{http_code}\n' -H "PRIVATE-TOKEN: $TOKEN" \
   "https://gitlab.example.com/api/v4/projects/<project-id>/job_token_scope"
 ```
 
-A `403` or `404` is recorded in `.error`. A `401`, `429`, `5xx`, network failure or unreadable answer records nothing and fails the run, so a bad token or an outage never replaces an earlier result. Code collectors run on push, so projects without recent commits need a one-off `lunar collector run --all --collector gitlab-job-tokens.job-token-allowlist --only-code`.
+A `403` or `404` is recorded in `.error`. A `401`, `429`, `5xx`, network failure or unreadable answer records nothing and fails the run, so a bad token or an outage never replaces an earlier result. On push, projects without recent commits need a one-off `lunar collector run --all --collector gitlab-job-tokens.job-token-allowlist --only-code`; `job-token-allowlist-cron` covers them on its schedule instead.
 
 The allowlist says who may reach a project, not what the project depends on. Where it's off, it says nothing about which projects use job tokens against the project, and those are the projects turning it on would break; the project's job token authentication log (GitLab 17.6+) shows them. Job tokens can still read some resources of public or internal projects that aren't on the list, and other token types aren't affected by it.
 

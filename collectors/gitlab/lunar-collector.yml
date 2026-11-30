@@ -88,10 +88,62 @@ collectors:
       type: code
     keywords: ["gitlab", "ci job token", "job token allowlist", "authorized groups and projects", "ci/cd security"]
 
+  # Scheduled variants: the same scripts on a cron hook. Include one variant of each.
+  - name: repository-cron
+    description: |
+      `repository` on the `cron_schedule` instead of on push, so settings
+      changed without a commit are picked up. Include one of the two: with
+      both, .vcs.topics is written twice.
+    mainBash: repository.sh
+    runs_on: [default-branch]
+    hook:
+      type: cron
+      schedule: ${{ inputs.cron_schedule }}
+    keywords: ["gitlab settings", "project visibility", "merge method", "cron", "scheduled"]
+
+  - name: branch-protection-cron
+    description: |
+      `branch-protection` on the `cron_schedule` instead of on push. Include
+      one of the two: with both, .vcs.branch_protection.required_checks is
+      written twice.
+    mainBash: branch_protection.sh
+    runs_on: [default-branch]
+    hook:
+      type: cron
+      schedule: ${{ inputs.cron_schedule }}
+    keywords: ["protected branches", "approval rules", "gitlab security", "cron", "scheduled"]
+
+  - name: access-permissions-cron
+    description: |
+      `access-permissions` on the `cron_schedule` instead of on push. Include
+      one of the two: with both, every member and shared group is listed
+      twice.
+    mainBash: access_permissions.sh
+    runs_on: [default-branch]
+    hook:
+      type: cron
+      schedule: ${{ inputs.cron_schedule }}
+    keywords: ["access control", "members", "groups", "audit", "cron", "scheduled"]
+
+  - name: job-token-allowlist-cron
+    description: |
+      `job-token-allowlist` on the `cron_schedule` instead of on push, so
+      projects with no recent commits are covered and setting changes show
+      up without a commit. Include one of the two.
+    mainBash: job_token_allowlist.sh
+    runs_on: [default-branch]
+    hook:
+      type: cron
+      schedule: ${{ inputs.cron_schedule }}
+    keywords: ["gitlab", "ci job token", "job token allowlist", "cron", "scheduled"]
+
 inputs:
   gitlab_host:
     description: GitLab host for self-managed instances (e.g. gitlab.example.com)
     default: "gitlab.com"
+  cron_schedule:
+    description: When the `-cron` sub-collectors run, as a cron expression in UTC, at least 10 minutes apart
+    default: "0 8 * * *"
 
 secrets:
   GL_TOKEN:
