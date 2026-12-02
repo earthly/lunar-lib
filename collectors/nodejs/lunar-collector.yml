@@ -103,6 +103,26 @@ collectors:
         - value_pattern: ^(test|jest|vitest)$
     keywords: ["code coverage", "jest coverage", "vitest coverage", "test metrics"]
 
+  - name: npm-packed-entrypoints
+    description: |
+      Inspects the archive a CI `npm pack` just wrote and compares the files it
+      holds with what its own package.json promises in main, bin and exports.
+      Records what it checked, each promised file that is missing, and the
+      entries it can't evaluate yet. Opt-in: set npm_pack_destination.
+    mainBash: npm-packed-entrypoints.sh
+    hook:
+      type: ci-after-command
+      binary:
+        name: npm
+      args:
+        - value: pack
+    keywords: ["npm pack", "package exports", "missing files", "npm publish", "package.json exports"]
+
+inputs:
+  npm_pack_destination:
+    description: Directory your CI's `npm pack` writes its archive to, relative to the directory npm runs in. Setting it enables npm-packed-entrypoints; pack into a new, empty directory each time. A --pack-destination flag on the command takes precedence. Empty disables the sub-collector
+    default: ""
+
 example_component_json: |
   {
     "lang": {
@@ -141,7 +161,26 @@ example_component_json: |
             { "path": "jest", "version": "^29.7.0" }
           ],
           "source": { "tool": "npm", "integration": "code" }
-        }
+        },
+        "packed_packages": [
+          {
+            "name": "@acme/ui",
+            "version": "1.0.0",
+            "archive": "acme-ui-1.0.0.tgz",
+            "digest": "sha256:9f2c5b1a7d3e4f60889ab0cc12de34f5678901234567890abcdef1234567890a",
+            "source": { "tool": "npm", "integration": "ci" },
+            "pipeline": "CI",
+            "run_id": "36909154652",
+            "attempt": 1,
+            "job": "pack",
+            "step": 5,
+            "checked_target_count": 2,
+            "missing_targets": [
+              { "field": "exports", "key": "./button", "condition": "import", "target": "./dist/button.mjs" }
+            ],
+            "unsupported_targets": []
+          }
+        ]
       }
     }
   }

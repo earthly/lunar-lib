@@ -57,6 +57,14 @@ policies:
     mainPython: checks/min_node_version_cicd.py
     keywords: ["node version", "ci/cd", "compatibility", "security"]
 
+  - name: packed-entrypoints-exist
+    description: |
+      Ensures every npm package packed in CI holds the files its package.json
+      promises in main, bin and exports, so a public import, the default file or a
+      command can't point at a file the package doesn't ship.
+    mainPython: checks/packed_entrypoints_exist.py
+    keywords: ["npm pack", "package exports", "missing files", "npm publish", "release gate"]
+
 inputs:
   min_node_version:
     description: Minimum Node.js version ("18", "20.15.1") or one per major release ("20.19.5, 22.20.0, 24.10.0")
@@ -64,3 +72,6 @@ inputs:
   min_node_version_cicd:
     description: Minimum Node.js version for node commands in CI, in the same forms as min_node_version
     default: "18"
+  require_packed_entrypoints:
+    description: Set to "true" to fail packed-entrypoints-exist, instead of skipping, when CI inspected no packed npm package for a Node.js project. Needs the nodejs collector's project and npm-packed-entrypoints sub-collectors
+    default: "false"

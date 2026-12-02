@@ -1,5 +1,14 @@
 VERSION 0.8
 
+# npm-packed-entrypoints.sh packs with npm and reads the archive with Node.js and
+# tar, so its tests run on +image, which has all three. Wired into the root +test target.
+test:
+    FROM --pass-args +image
+    WORKDIR /workspace
+    COPY npm-packed-entrypoints.sh inspect-packed-entrypoints.mjs .
+    COPY --dir test .
+    RUN cd test && python3 -m unittest discover -v
+
 image:
     # Use Debian variant for glibc compatibility with Node.js binaries
     ARG SCRIPTS_VERSION=1.1.19-debian
