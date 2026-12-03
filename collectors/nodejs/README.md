@@ -63,11 +63,13 @@ collectors:
 ```yaml
 # In your CI workflow, on a runner with the Lunar CI/CD Tracer
 - run: |
-    rm -rf packed && mkdir packed
+    mkdir -p packed
     npm pack --pack-destination packed
 ```
 
-**Pack into a new, empty directory every time.** The hook runs after `npm pack` but can't see whether npm succeeded. In an empty directory a failed pack leaves no archive, which is recorded as an error. Next to an older archive, a failed pack would be read as that older archive. When the directory holds several archives, the collector can't tell which one npm just wrote, and records an error.
+**The directory must not hold an archive from an earlier pack.** The hook runs after `npm pack` but can't see whether npm succeeded. In an empty directory a failed pack leaves no archive, which is recorded as an error. Next to an older archive, a failed pack would be read as that older archive. When the directory holds several archives, the collector can't tell which one npm just wrote, and records an error.
+
+A fresh CI checkout already gives you an empty directory: GitHub-hosted runners start clean, and `actions/checkout` removes leftover files by default. Empty it yourself, with `rm -rf packed` before the pack, only on a runner that keeps its workspace without cleaning it, or when one job packs more than once.
 
 Each record carries the `pipeline`, `run_id`, `attempt`, `job` and `step` it came from, so a re-run can be told from a different pack of the same commit. `digest` is `sha256:` followed by what `sha256sum` prints for the archive, so a later job can confirm that the file it publishes is the one that was inspected. A record with `error` in place of the counts means the archive could not be inspected: no archive, several archives, an unreadable archive, or no Node.js or `tar` on the runner.
 
