@@ -71,6 +71,8 @@ collectors:
 
 Each record carries the `pipeline`, `run_id`, `attempt`, `job` and `step` it came from, so a re-run can be told from a different pack of the same commit. `digest` is `sha256:` followed by what `sha256sum` prints for the archive, so a later job can confirm that the file it publishes is the one that was inspected. A record with `error` in place of the counts means the archive could not be inspected: no archive, several archives, an unreadable archive, or no Node.js or `tar` on the runner.
 
+**Which CI runs are inspected:** Lunar collects from a run only when its base branch is the component's branch, by default the repository's default branch. A pull request into that branch and a push to it are collected. A push to another branch, a tag push and a `release` event are not, so `npm pack` in a tag-triggered release workflow leaves no record. Run the pack on pull requests and on the component's branch.
+
 **Scope:** `npm pack` of one local package. A dry run, a pack of a published package (`npm pack lodash@4`), a workspace pack (`--workspaces`, `-w`), `npm publish` without an earlier `npm pack`, `pnpm pack` and `yarn pack` are not inspected.
 
 ## Installation
