@@ -58,14 +58,10 @@ collectors:
       with their names in required_checks), signed-commit and linear-history
       enforcement, allowed force push, and push/merge access levels. Also
       records the MR approval settings that decide who may approve (the author,
-      people who add commits, per-MR rule edits) under approval_settings, whose
-      status says whether GitLab answered. When the rules and settings don't
-      satisfy what the require_non_author_approval, committers_count_as_authors
-      and min_approvals inputs ask for, it reads the project's merge request
-      approval policies (GitLab Ultimate) once into approval_policies.
-      required_approvals keeps today's sum; approval_settings.enforced_rule_approvals
-      is the largest single rule that applies to the default branch and can't be
-      approved automatically. Both are left out when GitLab doesn't answer; other
+      people who add commits, per-MR rule edits) under approval_settings, with
+      a status saying whether GitLab answered and enforced_rule_approvals, the
+      largest single rule that applies to the default branch and can't be
+      approved automatically. required_approvals is unchanged; other
       licensed-only signals degrade to their safe defaults on CE/unlicensed.
     mainBash: branch_protection.sh
     hook:
@@ -153,23 +149,6 @@ inputs:
   cron_schedule:
     description: When the `-cron` sub-collectors run, as a cron expression in UTC, at least 10 minutes apart
     default: "0 8 * * *"
-  require_non_author_approval:
-    description: |
-      Same value as the vcs policy's. When "true", branch-protection reads
-      approval policies if a project's rules and settings don't require an
-      approval from someone other than the author.
-    default: "false"
-  committers_count_as_authors:
-    description: |
-      Same value as the vcs policy's. When "true", branch-protection also reads
-      approval policies if a project lets people who add commits approve.
-    default: "false"
-  min_approvals:
-    description: |
-      The vcs policy's min_approvals, to have branch-protection read approval
-      policies when the project's rules add up to fewer. Empty leaves
-      minimum-approvals on the project's rules.
-    default: ""
 
 secrets:
   GL_TOKEN:

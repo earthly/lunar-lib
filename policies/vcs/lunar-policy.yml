@@ -50,7 +50,7 @@ policies:
     description: |
       Opt-in (`require_non_author_approval: "true"`). Merging into the default
       branch must need an approval from someone other than the author. Errors
-      when Lunar's GitLab token can't read the approval rules or policies.
+      when Lunar's GitLab token can't read the approval rules.
     mainPython: ./require-non-author-approval.py
     runs_on: [default-branch]
     keywords: ["segregation of duties", "four eyes", "self-approval", "approval rules", "merge request approvals", "code review"]
@@ -168,7 +168,7 @@ policies:
 
 inputs:
   min_approvals:
-    description: Minimum number of required approvals (integer, or omit to skip check). On GitLab, set the same value on the gitlab collector to count approval policies.
+    description: Minimum number of required approvals (integer, or omit to skip check)
     default: 1
   required_default_branch:
     description: Required default branch name for the require-default-branch policy. Defaults to 'main'
@@ -187,14 +187,13 @@ inputs:
       Set to `"true"` to run `require-non-author-approval`. Off by default, so
       importing the whole policy, at any enforcement level, doesn't start
       failing GitLab projects, which let merge request authors edit approval
-      rules unless a setting stops them. On GitLab, set the same value on the
-      gitlab collector.
+      rules unless a setting stops them.
     default: "false"
   committers_count_as_authors:
     description: |
       GitLab only. Set to `"true"` and `require-non-author-approval` also fails
       a project where someone who added commits to a merge request can approve
-      it. Set the same value on the gitlab collector.
+      it.
     default: "false"
   allowed_bypass_actors:
     description: |
