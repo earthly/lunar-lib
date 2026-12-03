@@ -32,18 +32,28 @@ These policies enforce specific branch protection requirements. Use `include` to
 
 ### Non-author approval
 
-`require-non-author-approval` is the GitLab counterpart of a GitHub branch protection rule that requires one approval. It's off until `require_non_author_approval` is `"true"`, on GitHub and GitLab alike.
+`require-non-author-approval` is the GitLab counterpart of a GitHub branch protection rule that requires one approval. It's off until `require_non_author_approval` is `"true"`, on GitHub and GitLab alike. GitLab lets authors edit approval rules on their own merge requests by default, so turning it on everywhere at once would fail most GitLab projects.
 
-On GitHub it passes when the default branch requires at least one approval. GitHub never lets an author approve their own pull request, so the github collector's existing data is enough. People who can bypass protection are `disallow-bypass-actors`' job, and `committers_count_as_authors` doesn't apply.
+On GitHub it passes when the default branch requires at least one approval. GitHub never lets an author approve their own pull request, so the github collector's existing data is enough, and GitHub users who don't turn the check on see no change. People who can bypass protection stay `disallow-bypass-actors`' job. `committers_count_as_authors` is GitLab-only because the github collector reads no matching GitHub setting.
 
-On GitLab it reads the project's approval settings first. They pass the check when all of these hold, set on the project or inherited from its top-level group or the instance:
+On GitLab the project's own approval rules and settings come first. Set on the project or inherited from its top-level group or the instance, they pass when:
 
-- an approval rule for the default branch requires at least one approval;
+- an approval rule applies to the default branch and actually requires an approval. A rule GitLab approves automatically, because it has too few eligible approvers once the author is left out, doesn't count;
 - **Prevent approval by merge request creator** is on (the default);
-- **Prevent editing approval rules in merge requests** is on (off by default; while it's off, an author can remove the rules from their own merge request);
+- **Prevent editing approval rules in merge requests** is on, because while it's off an author can remove the rules from their own merge request;
 - with `committers_count_as_authors: "true"`, **Prevent approvals by users who add commits** is on too.
 
-When the settings fall short, the gitlab collector also reads the project's merge request approval policies, a GitLab Ultimate feature usually set once for a whole group. The check then passes if one policy applies to every merge request into the default branch, requires at least one approval, and prevents approval by the author (and by people who add commits, when that input is on). A policy in warn mode, or with bypass settings, doesn't count, because some merge requests can merge without it. Reading the settings needs a token whose user has the Reporter role on a private project; only this policy read needs Developer, or an instance Auditor.
+When they fall short, the gitlab collector reads the project's merge request approval policies once, and `minimum-approvals` reuses that read. Approval policies are a GitLab Ultimate feature, usually set centrally for a whole group, so projects that manage approvals that way pass without repeating the configuration in every project. Projects that pass through their own settings keep the same API calls and token access.
+
+The check passes on one enforced policy that:
+
+- covers every merge request into the default branch;
+- requires an approval;
+- blocks the author, and also people who add commits when that input is on.
+
+A policy in warn mode, with bypass settings, or failing open doesn't count, because some merge requests can merge without it.
+
+A collector only gets its own inputs, never the vcs policy's. Set `require_non_author_approval`, `committers_count_as_authors` and `min_approvals` to the same values on the gitlab collector; that's how `branch-protection` and `branch-protection-cron` know when to read policies ([details](../../collectors/gitlab/README.md#approval-rules-and-policies)).
 
 | Collected data | Result |
 |---|---|
@@ -51,17 +61,24 @@ When the settings fall short, the gitlab collector also reads the project's merg
 | Default branch not protected | Fail: the default branch isn't protected |
 | GitHub, at least one required approval | Pass |
 | GitHub, no required approval | Fail: no approval is required |
-| GitLab, the settings pass | Pass, without reading policies |
-| GitLab, an approval policy passes | Pass, naming the policy |
-| GitLab, settings and policies read, and neither passes | Fail, naming each setting that falls short |
-| GitLab, the token was denied the approval rules or settings (`403`) | Error |
-| GitLab, the token can't read approval policies | Error: policy coverage couldn't be verified |
+| GitLab, rules and settings pass | Pass, without reading policies |
+| GitLab, a qualifying approval policy passes | Pass, naming the policy |
+| GitLab, policies read with access confirmed, none passes | Fail: no qualifying approval policy found, plus each setting that falls short |
+| GitLab, the token was denied the approval rules or settings (`403`), or confirmed unable to read policies | Error |
+| GitLab, policy access couldn't be confirmed | Fail: could not verify |
+| GitLab, rules and settings fall short and the collector didn't read policies (its inputs don't match) | Fail: could not verify, naming the gitlab collector input to set |
 | GitLab Free or CE, confirmed | Fail: required approvals unsupported |
 | Collection finished without enough evidence, including a `404` that Free or CE doesn't explain | Fail: could not verify |
 
-While collection is running, the check is pending. A bad or expired token, or an unreachable GitLab, fails the gitlab collector's run, which Lunar shows as a collector error. The check then keeps reading the last evidence, or reports "could not verify" if there is none. The check reads settings and policies, not merged merge requests, so it can't show that an approval happened: GitLab auto-approves a rule whose only eligible approver is the author.
+GitLab answers a policy read with an empty list, not an error, when the token can't read policies, so an empty answer alone doesn't prove there are none. A non-empty answer proves access. For an empty one, the collector checks the token's role:
 
-On GitLab, `minimum-approvals` reports the same reasons: an error when the token was denied, "required approvals unsupported" on confirmed Free or CE, and "could not verify" without enough evidence. It doesn't read approval policies.
+- An administrator, or someone with at least the Developer role on the project, makes it a confirmed "none".
+- On GitLab.com, which has no Auditor users, a role below Developer is a confirmed denial.
+- Elsewhere GitLab doesn't tell a non-admin token whether its user is an instance Auditor, who can read policies. So the answer is "could not verify".
+
+While collection is running, the check is pending. A bad or expired token, or an unreachable GitLab, fails the gitlab collector's run, which Lunar shows as a collector error. The check then keeps reading the last evidence, or reports "could not verify" if there is none. The check reads settings and policies, not merged merge requests, so it can't show that an approval happened.
+
+On GitLab, `minimum-approvals` uses the same evidence and reasons. It passes when one approval rule, or one qualifying policy, requires at least `min_approvals` on its own. Counts aren't added across rules or policies, because the same reviewer can satisfy several of them. A policy's count applies whether or not authors can approve. If the gitlab collector's `min_approvals` isn't set, policies aren't read for this check, so it fails on the rules alone, as today, and says policies weren't checked.
 
 ### Change Evidence Policies
 
@@ -96,7 +113,7 @@ This policy reads from the following Component JSON paths:
 | `.vcs.branch_protection.required_approvals` | integer | Number of required approvals |
 | `.vcs.branch_protection.source` | string | `gitlab`, or how GitHub protection was found (`classic`, `ruleset`, `none`) |
 | `.vcs.branch_protection.approval_settings` | object | GitLab's merge request approval settings: `status`, and `allow_author_approval`, `allow_committer_approval`, `allow_rule_overrides` when `status` is `ok` |
-| `.vcs.branch_protection.approval_policies` | object | GitLab Ultimate approval policies, read only when the settings fall short: `status`, and `covered`, `covers_committers`, `policy` when `status` is `ok` |
+| `.vcs.branch_protection.approval_policies` | object | GitLab Ultimate approval policies, read only when the rules and settings fall short: `status`, and `approvals_required`, `requires_non_author_approval`, `requires_non_committer_approval` and the policy names when `status` is `ok` |
 | `.vcs.branch_protection.require_codeowner_review` | boolean | Whether code owner review is required |
 | `.vcs.branch_protection.dismiss_stale_reviews` | boolean | Whether stale reviews are dismissed |
 | `.vcs.branch_protection.require_status_checks` | boolean | Whether status checks are required |
@@ -354,7 +371,7 @@ When branch protection policies fail, configure branch protection rules in your 
 4. Save the branch protection rule
 5. On an open pull request, comment the `/lunar rerun` command from the failure message to re-check it
 
-**`require-non-author-approval`**: on GitHub, require at least one approval in the branch protection rule or ruleset. On GitLab, in Settings → Merge requests → Merge request approvals, add an approval rule for the default branch (for example **All eligible users**, one approval), then under **Approval settings** select **Prevent approval by merge request creator** and **Prevent editing approval rules in merge requests**, plus **Prevent approvals by users who add commits** when `committers_count_as_authors` is on. Set on the top-level group, or for the instance, they lock every project below. On GitLab Ultimate, an approval policy that requires an approval on every merge request into the default branch and prevents the author approving passes the check too. A skip means the check isn't turned on. An error means Lunar's GitLab token can't read the project's approval rules, or its approval policies when the settings fall short; the gitlab collector README says which role each needs. "Could not verify" means Lunar has no usable evidence: look at the gitlab collector's runs.
+**`require-non-author-approval`**: on GitHub, require at least one approval in the branch protection rule or ruleset. On GitLab, in Settings → Merge requests → Merge request approvals, add an approval rule for the default branch (for example **All eligible users**, one approval), then under **Approval settings** select **Prevent approval by merge request creator** and **Prevent editing approval rules in merge requests**, plus **Prevent approvals by users who add commits** when `committers_count_as_authors` is on. Set on the top-level group, or for the instance, they lock every project below. On GitLab Ultimate, an approval policy that requires an approval on every merge request into the default branch and prevents the author approving passes the check too. A skip means the check isn't turned on. An error means Lunar's GitLab token can't read the project's approval rules, or its approval policies when the settings fall short; the gitlab collector README says which role each needs. "Could not verify" means Lunar has no usable evidence: look at the gitlab collector's runs, and check that its `require_non_author_approval`, `committers_count_as_authors` and `min_approvals` inputs match this policy's.
 
 ### Bypass and Change Evidence Policies
 

@@ -168,7 +168,7 @@ policies:
 
 inputs:
   min_approvals:
-    description: Minimum number of required approvals (integer, or omit to skip check)
+    description: Minimum number of required approvals (integer, or omit to skip check). On GitLab, set the same value on the gitlab collector to count approval policies.
     default: 1
   required_default_branch:
     description: Required default branch name for the require-default-branch policy. Defaults to 'main'
@@ -187,12 +187,14 @@ inputs:
       Set to `"true"` to run `require-non-author-approval`. Off by default, so
       importing the whole policy, at any enforcement level, doesn't start
       failing GitLab projects, which let merge request authors edit approval
-      rules unless a setting stops them.
+      rules unless a setting stops them. On GitLab, set the same value on the
+      gitlab collector.
     default: "false"
   committers_count_as_authors:
     description: |
-      Set to `"true"` and `require-non-author-approval` also fails a GitLab
-      project where someone who added commits to a merge request can approve it.
+      GitLab only. Set to `"true"` and `require-non-author-approval` also fails
+      a project where someone who added commits to a merge request can approve
+      it. Set the same value on the gitlab collector.
     default: "false"
   allowed_bypass_actors:
     description: |
