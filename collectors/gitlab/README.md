@@ -86,7 +86,7 @@ collectors:
 
 A GitLab personal or project access token with `read_api` scope. Used for all GitLab API calls (project settings, protected branches, approval rules, members, and merge-request metadata).
 
-On a private project, GitLab lists approval rules only to administrators and members with at least the Reporter role, so a token whose user is only an instance Auditor gets `403` there and `branch-protection` records `approval_settings.status: forbidden`. Internal and public projects answer any signed-in user.
+On a private project, GitLab lists approval rules only to administrators and members with at least the Reporter role, so a token whose user is only an instance Auditor gets `403` there and `branch-protection` records `approval_settings.status: forbidden`, which the vcs `require-non-author-approval` check reports as an error. Internal and public projects answer any signed-in user.
 
 ### Scheduled collection
 
@@ -148,7 +148,7 @@ GitLab exposes a single `merge_method` (`merge`, `rebase_merge`, `ff`) plus squa
 | `.vcs.branch_protection` field | GitLab source |
 |---|---|
 | `required_approvals` | sum of `approvals_required` over the default branch's `any_approver` and `regular` approval rules, leaving out Lunar's own merge-gate rule (`Lunar guardrails`, which only Lunar's account can approve). Written only when `approval_settings.status` is `ok` |
-| `approval_settings.status` | `ok` when GitLab answered both `GET /projects/:id/approval_rules` and `GET /projects/:id/approvals`; otherwise `forbidden` (HTTP 403) or `not_found` (HTTP 404). Every record has it, and the newest record's wins, so read it before the other fields |
+| `approval_settings.status` | `ok` when GitLab answered both `GET /projects/:id/approval_rules` and `GET /projects/:id/approvals`. `forbidden`: insufficient access, a `403` where the token's user lacks the role to read the rules (a private project and a user below Reporter). `unavailable`: this GitLab doesn't offer approval rules, a `404` (CE) or a `403` although the user's role is enough (no licence). Every record has it, and the newest record's wins, so read it before the other fields |
 | `approval_settings.allow_author_approval` | `merge_requests_author_approval`: the effective value after the instance and top-level group settings |
 | `approval_settings.allow_committer_approval` | the inverse of `merge_requests_disable_committers_approval` |
 | `approval_settings.allow_rule_overrides` | the inverse of `disable_overriding_approvers_per_merge_request`: `true` lets authors edit or remove the approval rules of their own merge request |
@@ -158,4 +158,4 @@ GitLab exposes a single `merge_method` (`merge`, `rebase_merge`, `ff`) plus squa
 | `require_signed_commits` | push rule `reject_unsigned_commits` |
 | `require_linear_history` | `merge_method == "ff"` (fast-forward merges enforce linear history) |
 
-Approval rules and settings, external status checks, and push rules are GitLab **premium/Ultimate** features. When the approval reads get a `403` (CE/unlicensed instances, or a token that can't see the rules) or a `404`, the cause goes in `approval_settings.status` and `required_approvals` is left out; a `401`, `429`, `5xx` or network failure on them records nothing and fails the run, so an earlier result stands. External status checks and push rules still degrade to their safe defaults (`false`) on CE/unlicensed instances. GitHub's `require_branches_up_to_date` has no GitLab equivalent and is left unset (the `require-branches-up-to-date` check is GitHub-specific).
+Approval rules and settings, external status checks, and push rules are GitLab **premium/Ultimate** features. On the approval reads, insufficient access and an unavailable feature go in `approval_settings.status` and `required_approvals` is left out. Bad credentials (`401`), rate limits (`429`), `5xx` and network failures record nothing and fail the run, so an earlier result stands. External status checks and push rules still degrade to their safe defaults (`false`) on CE/unlicensed instances. GitHub's `require_branches_up_to_date` has no GitLab equivalent and is left unset (the `require-branches-up-to-date` check is GitHub-specific).
