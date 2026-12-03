@@ -131,20 +131,6 @@ fi
 
 shopt -s nullglob
 archives=("$dest"/*.tgz)
-if ((${#archives[@]} > 1)) && [[ -n "${LUNAR_CI_OUTPUT:-}" ]]; then
-    # npm prints the archive's name on a line of its own, or as "filename" with --json.
-    output=$'\n'${LUNAR_CI_OUTPUT//$'\r'/}$'\n'
-    named=()
-    for candidate in "${archives[@]}"; do
-        name=${candidate##*/}
-        if [[ $output == *$'\n'"$name"$'\n'* || $output == *"\"$name\""* ]]; then
-            named+=("$candidate")
-        fi
-    done
-    if ((${#named[@]} == 1)); then
-        archives=("${named[0]}")
-    fi
-fi
 if ((${#archives[@]} == 0)); then
     record_error "" "No .tgz archive in $dest_shown after npm pack. npm may have failed, or it writes its archive somewhere other than npm_pack_destination."
 fi

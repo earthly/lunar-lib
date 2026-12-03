@@ -37,7 +37,7 @@ This plugin provides the following collectors (use `include` to select a subset)
 | `yarn-cicd` | ci-before-command | Tracks Yarn commands run in CI with Yarn version |
 | `pnpm-cicd` | ci-before-command | Tracks pnpm commands run in CI with pnpm version |
 | `test-coverage` | ci-after-command | Extracts coverage from existing test output |
-| `npm-packed-entrypoints` | ci-after-command | Checks that the archive `npm pack` wrote holds the files its package.json promises (opt-in) |
+| `npm-packed-entrypoints` | ci-after-command | Checks that the archive `npm pack` wrote holds the files its package.json promises |
 
 ### Inspecting packed packages
 
@@ -67,7 +67,7 @@ collectors:
     npm pack --pack-destination packed
 ```
 
-**Pack into a new, empty directory every time.** The hook runs after `npm pack` but can't see whether npm succeeded. In an empty directory a failed pack leaves no archive, which is recorded as an error. Next to an older archive, a failed pack would be read as that older archive. When the directory holds several archives, the collector inspects the one npm printed if the tracer captured npm's output, and records an error otherwise.
+**Pack into a new, empty directory every time.** The hook runs after `npm pack` but can't see whether npm succeeded. In an empty directory a failed pack leaves no archive, which is recorded as an error. Next to an older archive, a failed pack would be read as that older archive. When the directory holds several archives, the collector can't tell which one npm just wrote, and records an error.
 
 Each record carries the `pipeline`, `run_id`, `attempt`, `job` and `step` it came from, so a re-run can be told from a different pack of the same commit. `digest` is `sha256:` followed by what `sha256sum` prints for the archive, so a later job can confirm that the file it publishes is the one that was inspected. A record with `error` in place of the counts means the archive could not be inspected: no archive, several archives, an unreadable archive, or no Node.js or `tar` on the runner.
 

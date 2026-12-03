@@ -76,7 +76,7 @@ This policy reads from the following Component JSON paths:
 | `.lang.nodejs.engines_node` | string | [`nodejs`](https://github.com/earthly/lunar-lib/tree/main/collectors/nodejs) collector |
 | `.lang.nodejs.version` | string | [`nodejs`](https://github.com/earthly/lunar-lib/tree/main/collectors/nodejs) collector |
 | `.lang.nodejs.cicd.cmds` | array | [`nodejs`](https://github.com/earthly/lunar-lib/tree/main/collectors/nodejs) collector |
-| `.lang.nodejs.packed_packages` | array | [`nodejs`](https://github.com/earthly/lunar-lib/tree/main/collectors/nodejs) collector (`npm-packed-entrypoints`, opt-in) |
+| `.lang.nodejs.packed_packages` | array | [`nodejs`](https://github.com/earthly/lunar-lib/tree/main/collectors/nodejs) collector (`npm-packed-entrypoints`) |
 | `.lang.nodejs.project_exists` | boolean | [`nodejs`](https://github.com/earthly/lunar-lib/tree/main/collectors/nodejs) collector |
 
 **Note:** Ensure the corresponding collector(s) are configured before enabling this policy.

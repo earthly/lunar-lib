@@ -108,7 +108,7 @@ collectors:
       Inspects the archive a CI `npm pack` just wrote and compares the files it
       holds with what its own package.json promises in main, bin and exports.
       Records what it checked, each promised file that is missing, and the
-      entries it can't evaluate yet. Opt-in: set npm_pack_destination.
+      entries it can't evaluate yet.
     mainBash: npm-packed-entrypoints.sh
     hook:
       type: ci-after-command

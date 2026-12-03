@@ -93,7 +93,7 @@ class HookTest(unittest.TestCase):
     def tearDown(self):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
-    def hook(self, command=("npm", "pack"), destination="out", output=None, path=None, bin_dir=NPM_DIR, ci=CI_CONTEXT):
+    def hook(self, command=("npm", "pack"), destination="out", path=None, bin_dir=NPM_DIR, ci=CI_CONTEXT):
         """Run the hook for `command` and return the records it collected."""
         env = {k: v for k, v in os.environ.items() if not k.startswith(("LUNAR_CI_", "LUNAR_VAR_"))}
         env["PATH"] = self.bin + os.pathsep + (env["PATH"] if path is None else path)
@@ -103,8 +103,6 @@ class HookTest(unittest.TestCase):
         env.update(ci)
         if destination is not None:
             env["LUNAR_VAR_NPM_PACK_DESTINATION"] = destination
-        if output is not None:
-            env["LUNAR_CI_OUTPUT"] = output
         proc = subprocess.run([BASH, SCRIPT], cwd=self.work, env=env, capture_output=True, text=True)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         if not os.path.exists(self.capture):
@@ -367,15 +365,13 @@ class ArchiveTest(HookTest):
                 self.assertNotIn("archive", record)
                 self.assertEqual({k: record[k] for k in RUN}, RUN)
 
-    def test_several_archives_are_an_error_unless_npm_named_the_one_it_wrote(self):
+    def test_several_archives_are_an_error(self):
+        # Nothing tells the hook which archive npm just wrote, so it doesn't guess.
         tar_pack(self.out, {"name": "old", "version": "1.0.0"}, name="pkg-1.0.0.tgz")
         tar_pack(self.out, {"name": "new", "version": "1.0.1"}, name="pkg-1.0.1.tgz")
-        self.assertIn("2 .tgz archives in out after npm pack", self.error())
-        self.assertIn("2 .tgz archives", self.error(output="npm notice\nsomething-else.tgz\n"))
-        for output in ["pkg-1.0.1.tgz\n", "> pkg@1.0.1 prepack\n> tsc\n\npkg-1.0.1.tgz\r\n", '[\n  {\n    "filename": "pkg-1.0.1.tgz"\n  }\n]\n']:
-            with self.subTest(output=output):
-                (record,) = self.hook(output=output)
-                self.assertEqual((record["name"], record["archive"]), ("new", "pkg-1.0.1.tgz"))
+        (record,) = self.hook()
+        self.assertIn("2 .tgz archives in out after npm pack", record["error"])
+        self.assertNotIn("archive", record)
 
     def test_unreadable_archive_is_an_error(self):
         os.makedirs(self.out)
