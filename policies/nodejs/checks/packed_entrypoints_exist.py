@@ -23,9 +23,10 @@ def parse_require(value):
 def latest_attempts(records):
     """Drop the records a re-run replaced.
 
-    Arrays concatenate across every CI run of a commit, so a pull request's pack
-    and a release's pack are both here. A re-run replaces its own earlier attempt
-    (same run, job and step) but never stands in for a different run, job or step.
+    Lunar merges the records of every CI run at a commit and never drops one, so a
+    pull request's pack and a release's pack are both here, and so are both
+    attempts of a re-run. A re-run replaces its own earlier attempt (same run, job
+    and step) but never stands in for a different run, job or step.
     """
     entries = [r for r in records if isinstance(r, dict)]
 
@@ -96,8 +97,9 @@ def check_packed_entrypoints_exist(node=None, require=None):
         # a pull request's good archive says nothing about the release's archive.
         problems = list(dict.fromkeys(p for r in records for p in problems_in(r)))
         if not problems and not any(r.get("checked_target_count") for r in records):
-            unsupported = sum(len(r.get("unsupported_targets") or []) for r in records)
-            listed = f" Entries it can't evaluate yet ({unsupported}) are listed in unsupported_targets." if unsupported else ""
+            # No count: the same pack recorded by two runs would be counted twice.
+            unsupported = any(r.get("unsupported_targets") for r in records)
+            listed = " Entries it can't evaluate yet are listed in unsupported_targets." if unsupported else ""
             c.skip(f"The packed package names no file in main, bin or exports that this check can verify.{listed}")
         # One finding per problem. With none, the assertion records the pass.
         c.assert_true(not problems, problems[0] if problems else "")

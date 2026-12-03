@@ -153,7 +153,7 @@ class VerdictTest(IsolatedVar):
         unsupported = [{"field": "exports", "key": "./*", "reason": "subpath pattern"}]
         c = run_check([record(checked=0, unsupported=unsupported)])
         self.assertEqual(outcome(c), CheckStatus.SKIPPED)
-        self.assertIn("Entries it can't evaluate yet (1) are listed in unsupported_targets.", skip_reason(c))
+        self.assertIn("Entries it can't evaluate yet are listed in unsupported_targets.", skip_reason(c))
 
 
 class SeveralRecordsTest(IsolatedVar):
@@ -194,6 +194,16 @@ class SeveralRecordsTest(IsolatedVar):
     def test_same_problem_in_identical_runs_is_reported_once(self):
         records = [record(missing=[MISSING_IMPORT], run_id="100"), record(missing=[MISSING_IMPORT], run_id="101")]
         self.assertEqual(failures(run_check(records)), [BUTTON_MESSAGE])
+
+    def test_record_stored_twice_counts_once(self):
+        # Lunar keeps every record it is sent, so the same pack can appear twice.
+        self.assertEqual(failures(run_check([record(missing=[MISSING_IMPORT])] * 2)), [BUTTON_MESSAGE])
+        self.assertEqual(outcome(run_check([record()] * 2)), CheckStatus.PASS)
+
+    def test_new_run_does_not_clear_an_earlier_runs_failure(self):
+        # Only a re-run of the failed run (a higher attempt) or a new commit clears it.
+        records = [record(missing=[MISSING_IMPORT], run_id="100"), record(run_id="101")]
+        self.assertEqual(outcome(run_check(records)), CheckStatus.FAIL)
 
     def test_package_with_nothing_to_check_does_not_hide_one_that_passes(self):
         self.assertEqual(outcome(run_check([record(checked=0), record(run_id="200")])), CheckStatus.PASS)

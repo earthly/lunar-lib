@@ -54,7 +54,7 @@ with:
 | The package names no file the check can verify | Skips |
 | No archive was inspected | Skips, or fails with `require_packed_entrypoints: "true"` |
 
-Records from every CI run of a commit are kept, so a pull request's archive and a release's archive are judged separately and either one can fail the check. A re-run replaces its own earlier attempt (same run, job and step): a re-run that fixes the package passes, and one that breaks it fails.
+Records from every CI run of a commit are kept, so a pull request's archive and a release's archive are judged separately and either one can fail the check. A re-run replaces its own earlier attempt (same run, job and step): a re-run that fixes the package passes, and one that breaks it fails. A new, separate run never clears an earlier run's failure at the same commit. To clear one, re-run the run that failed or push a new commit.
 
 **Requiring an inspection.** By default the check skips when CI inspected no archive, so a project that never packs is not failed. With `require_packed_entrypoints: "true"`, a Node.js project (one with a root `package.json`, recorded by the `project` sub-collector) fails once collection has finished, and is pending until then. Use `on:` to scope that to the packages you publish.
 
