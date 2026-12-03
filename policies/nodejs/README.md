@@ -56,39 +56,11 @@ with:
 
 Records from every CI run Lunar collects at a commit are kept, so two packs of the same commit are judged separately and either one can fail the check. A re-run replaces its own earlier attempt (same run, job and step): a re-run that fixes the package passes, and one that breaks it fails. A new, separate run never clears an earlier run's failure at the same commit. To clear one, re-run the run that failed or push a new commit.
 
+**Matrix jobs.** The legs of a GitHub matrix share one job name and step, so a re-run of only some legs replaces the earlier records of all of them. If a matrix packs a different package in each leg, use **Re-run all jobs**. With **Re-run failed jobs**, a leg that is not re-run loses its record, including a record of a missing file.
+
 **Requiring an inspection.** By default the check skips when CI inspected no archive, so a project that never packs is not failed. With `require_packed_entrypoints: "true"`, a Node.js project (one with a root `package.json`, recorded by the `project` sub-collector) fails once collection has finished, and is pending until then. Use `on:` to scope that to the packages you publish.
 
-**As a release gate.** Run the policy at `block-pr-and-release`, then order the release so the gate runs after the pack has been recorded and before anything is published. Run the release workflow on the component's branch, for example on a push to `main`. Lunar does not collect from a run triggered by a tag or a `release` event, so a pack there is never inspected:
-
-```yaml
-jobs:
-  pack:
-    runs-on: your-lunar-traced-runner
-    steps:
-      - uses: actions/checkout@v4
-      - run: npm ci && npm run build
-      - run: |
-          rm -rf packed && mkdir packed
-          npm pack --pack-destination packed   # a failed pack stops the job
-      - uses: actions/upload-artifact@v4
-        with: { name: package, path: packed/*.tgz }
-
-  publish:
-    needs: pack
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/download-artifact@v4
-        with: { name: package, path: packed }
-      - run: lunar policy ok-release github.com/acme/ui "$GITHUB_SHA" --timeout 20m
-      - name: Publish the archive that was inspected
-        run: |
-          digest="sha256:$(sha256sum packed/*.tgz | cut -d' ' -f1)"
-          lunar component get-json github.com/acme/ui --git-sha "$GITHUB_SHA" \
-            | jq -e --arg digest "$digest" '.lang.nodejs.packed_packages | any(.digest == $digest and .missing_targets == [])'
-          npm publish packed/*.tgz
-```
-
-A passing check covers only the archives recorded so far. A pull request's good archive says nothing about the one a release builds, which is why the release packs again and the gate sits in a later job than the pack. The digest comparison then refuses to publish unless Lunar holds a record with no missing files for this exact archive, so a release whose record has not arrived yet is not published either. It is also what protects a tag-triggered release: its own pack is not collected, so it publishes only when its archive is byte-for-byte the one already inspected on the component's branch. Prove the ordering on your own pipeline before relying on it: break the release package for a commit whose pull request passed and confirm that the publish step never runs.
+**Releases.** Lunar does not collect from a run triggered by a tag or a `release` event, so a package built in such a workflow is not inspected. This check covers pull requests and the component's branch; gating a release on it comes later.
 
 ## Required Data
 

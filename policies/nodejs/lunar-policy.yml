@@ -63,7 +63,7 @@ policies:
       promises in main, bin and exports, so a public import, the default file or a
       command can't point at a file the package doesn't ship.
     mainPython: checks/packed_entrypoints_exist.py
-    keywords: ["npm pack", "package exports", "missing files", "npm publish", "release gate"]
+    keywords: ["npm pack", "package exports", "missing files", "npm publish"]
 
 inputs:
   min_node_version:

@@ -23,10 +23,15 @@ def parse_require(value):
 def latest_attempts(records):
     """Drop the records a re-run replaced.
 
-    Lunar merges the records of every CI run at a commit and never drops one, so a
-    pull request's pack and a release's pack are both here, and so are both
-    attempts of a re-run. A re-run replaces its own earlier attempt (same run, job
-    and step) but never stands in for a different run, job or step.
+    Lunar merges the records of every CI run it collects at a commit and never
+    drops one, so every pack of the commit is here, and so are both attempts of a
+    re-run. A re-run replaces its own earlier attempt (same run, job and step) but
+    never stands in for a different run, job or step.
+
+    The legs of a GitHub matrix share a job name and step, so re-running only some
+    legs drops the others' earlier records. Adding the package name to the key
+    would stop a fixed re-run from clearing an error record, which has no name, so
+    the README tells matrix users to re-run all jobs instead.
     """
     entries = [r for r in records if isinstance(r, dict)]
 
@@ -94,7 +99,7 @@ def check_packed_entrypoints_exist(node=None, require=None):
             return c
 
         # Any pack of this commit with a problem fails, whichever run it came from:
-        # a pull request's good archive says nothing about the release's archive.
+        # one run's good archive says nothing about another run's archive.
         problems = list(dict.fromkeys(p for r in records for p in problems_in(r)))
         if not problems and not any(r.get("checked_target_count") for r in records):
             # No count: the same pack recorded by two runs would be counted twice.
