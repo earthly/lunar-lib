@@ -59,10 +59,12 @@ collectors:
       enforcement, allowed force push, and push/merge access levels. Also
       records the MR approval settings that decide who may approve (the author,
       people who add commits, per-MR rule edits) under approval_settings, whose
-      status says whether GitLab answered. Required approvals count only
-      unconditional rules a person can satisfy and are left out when GitLab
-      doesn't answer; other licensed-only signals degrade to their safe
-      defaults on CE/unlicensed.
+      status says whether GitLab answered. When those settings don't require
+      an approval from someone other than the author, it also reads the
+      project's merge request approval policies (GitLab Ultimate) into
+      approval_policies. Required approvals count only unconditional rules a
+      person can satisfy and are left out when GitLab doesn't answer; other
+      licensed-only signals degrade to their safe defaults on CE/unlicensed.
     mainBash: branch_protection.sh
     hook:
       type: code

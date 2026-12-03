@@ -50,7 +50,7 @@ policies:
     description: |
       Opt-in (`require_non_author_approval: "true"`). Merging into the default
       branch must need an approval from someone other than the author. Errors
-      when Lunar's GitLab token can't read the project's approval rules.
+      when Lunar's GitLab token can't read the approval rules or policies.
     mainPython: ./require-non-author-approval.py
     runs_on: [default-branch]
     keywords: ["segregation of duties", "four eyes", "self-approval", "approval rules", "merge request approvals", "code review"]
