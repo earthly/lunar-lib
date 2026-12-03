@@ -74,11 +74,11 @@ GitLab answers a policy read with an empty list, not an error, when the token ca
 
 - An administrator, or someone with at least the Developer role on the project, makes it a confirmed "none".
 - On GitLab.com, which has no Auditor users, a role below Developer is a confirmed denial.
-- Elsewhere GitLab doesn't tell a non-admin token whether its user is an instance Auditor, who can read policies. So the answer is "could not verify".
+- Elsewhere GitLab doesn't tell a non-admin token whether its user is an instance Auditor, who can read policies. So the answer is "could not verify"; v1 has no input to declare an Auditor token.
 
 While collection is running, the check is pending. A bad or expired token, or an unreachable GitLab, fails the gitlab collector's run, which Lunar shows as a collector error. The check then keeps reading the last evidence, or reports "could not verify" if there is none. The check reads settings and policies, not merged merge requests, so it can't show that an approval happened.
 
-On GitLab, `minimum-approvals` uses the same evidence and reasons. It passes when one approval rule, or one qualifying policy, requires at least `min_approvals` on its own. Counts aren't added across rules or policies, because the same reviewer can satisfy several of them. A policy's count applies whether or not authors can approve. If the gitlab collector's `min_approvals` isn't set, policies aren't read for this check, so it fails on the rules alone, as today, and says policies weren't checked.
+On GitLab, `minimum-approvals` keeps counting the project's approval rules exactly as before, adding up their required approvals, so every project that passes today still passes without a policy read. When the sum falls short, it uses the same policy read and passes only if one qualifying policy requires at least `min_approvals` on its own. Policy counts are never added to the sum or to each other, because the same reviewer can satisfy them all. If the gitlab collector didn't read policies because its `min_approvals` is unset or lower, the check fails with the count it found and the fix, for example: "Found 1 required approval; central approval policies weren't checked against 2. Set the GitLab collector's `min_approvals` to `2`." Its errors, "required approvals unsupported" and "could not verify" work as they do for `require-non-author-approval`.
 
 ### Change Evidence Policies
 

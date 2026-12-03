@@ -145,19 +145,19 @@ GitLab exposes a single `merge_method` (`merge`, `rebase_merge`, `ff`) plus squa
 
 `branch-protection` (and `branch-protection-cron`) feed two vcs checks, `require-non-author-approval` and `minimum-approvals`. It reads the project's own rules and settings first, and the project's merge request approval policies only when those fall short.
 
-**Which approval rules count.** A rule counts when it applies to the default branch (all protected branches, all branches, or a listed protected branch matching it) and actually requires an approval:
+**Which approval rules count for `require-non-author-approval`.** A rule counts when it applies to the default branch (all protected branches, all branches, or a listed protected branch matching it) and actually requires an approval:
 
 - `any_approver` rules ("All eligible users") with at least one required approval always count. GitLab never approves them automatically.
 - `regular` rules count only while GitLab can't approve them automatically. It does that for a rule with more required approvals than eligible approvers, counted after it removes the author when author approval is prevented. So the rule needs more eligible approvers than it requires when author approval is prevented, and at least as many otherwise. A positive count on a rule nobody can satisfy proves nothing.
 - `report_approver` rules apply only when a report triggers them, so they don't count. Neither does Lunar's own merge-gate rule (`Lunar guardrails`), which only Lunar's account can approve.
 
-`required_approvals` is the largest count among those rules, not their sum. One reviewer can satisfy several rules at once, so two rules that each require one approval still guarantee only one.
+The largest count among those rules goes in `approval_settings.enforced_rule_approvals`, which `require-non-author-approval` reads. `minimum-approvals` keeps reading `required_approvals`, computed exactly as before: the sum over the rules that apply to the default branch, or the deprecated `approvals_before_merge` when there are none. Keeping the sum means no project that passes `minimum-approvals` today starts failing. A sum can overstate, because one reviewer can satisfy several rules at once, which is why policy counts are never added to it.
 
 **When policies are read.** Approval policies are a GitLab Ultimate feature, usually set once for a whole group. The collector reads them, once, only when a check that needs evidence isn't satisfied by the rules and settings. Both checks then reuse that read. Projects that manage approvals centrally pass without repeating their configuration in every project, and projects that pass through their own settings keep the same API calls and token access. A Lunar collector only gets its own import's inputs, never the vcs policy's, so the collector has three inputs that mirror the policy's. Set them to the same values on the gitlab collector import:
 
 - `require_non_author_approval: "true"`: read policies when the rules and settings don't require an approval from someone other than the author.
 - `committers_count_as_authors: "true"`: also read them when the settings still let people who add commits approve. Otherwise Lunar would fail a project whose policy already blocks committers.
-- `min_approvals`: read them when no counted rule requires that many. Empty, the default, keeps `minimum-approvals` on the rules alone.
+- `min_approvals`: read them when `required_approvals`, the sum, is below it. Empty, the default, keeps `minimum-approvals` on the rules alone.
 
 Both `branch-protection` and `branch-protection-cron` read these inputs from the import that includes them. A `-cron` variant imported on its own entry needs the same `with:` there.
 
@@ -188,7 +188,7 @@ From the qualifying policies, the collector records:
 
 - If the user is an administrator, or at least a Developer on the project, the empty answer means no qualifying policy (`status: ok`).
 - On GitLab.com, which has no Auditor users, a user below Developer is a confirmed denial (`forbidden`).
-- Anywhere else, GitLab doesn't tell a non-admin token whether its user is an instance Auditor, who can read policies. So the answer is inconclusive (`unverified`).
+- Anywhere else, GitLab doesn't tell a non-admin token whether its user is an instance Auditor, who can read policies. So the answer is inconclusive (`unverified`). v1 has no input to declare an Auditor token.
 
 ### Branch-protection field mapping
 
@@ -196,11 +196,12 @@ From the qualifying policies, the collector records:
 
 | `.vcs.branch_protection` field | GitLab source |
 |---|---|
-| `required_approvals` | the largest `approvals_required` among the approval rules that count (see [Approval rules and policies](#approval-rules-and-policies)), not their sum. Written only when `approval_settings.status` is `ok` |
+| `required_approvals` | unchanged: the sum of `approval_rules[].approvals_required` for the rules that apply to the default branch, or the deprecated `approvals_before_merge` when there are none. Written only when `approval_settings.status` is `ok` |
 | `approval_settings.status` | `ok` when GitLab answered both `GET /projects/:id/approval_rules` and `GET /projects/:id/approvals`. `forbidden`: GitLab answered `403`, usually a user below Reporter on a private project. `unsupported`: Free or CE is confirmed, because `GET /metadata` reports `enterprise: false` or (GitLab 19.6+) `plan: free`, or on GitLab.com the top-level namespace's `plan` is `free`; this wins over a `403` or `404`. `unverified`: a `404` that isn't confirmed Free or CE. Every record has it, and the newest record's wins, so read it before the other fields |
 | `approval_settings.allow_author_approval` | `merge_requests_author_approval`: the effective value after the instance and top-level group settings |
 | `approval_settings.allow_committer_approval` | the inverse of `merge_requests_disable_committers_approval` |
 | `approval_settings.allow_rule_overrides` | the inverse of `disable_overriding_approvers_per_merge_request`: `true` lets authors edit or remove the approval rules of their own merge request |
+| `approval_settings.enforced_rule_approvals` | the largest `approvals_required` of a single rule that applies to the default branch and that GitLab can't approve automatically (see [Approval rules and policies](#approval-rules-and-policies)) |
 | `approval_policies.status` | Written only when the collector read policies. `ok`: a non-empty answer, or an empty one with access confirmed (administrator, or Developer or higher on the project). `forbidden`: denial confirmed (GitLab.com, user below Developer). `unverified`: an empty answer whose access couldn't be confirmed, or an answer the collector couldn't read |
 | `approval_policies.approvals_required` | the largest approval count of a single qualifying policy, 0 when none qualifies |
 | `approval_policies.requires_non_author_approval` | one qualifying policy requires an approval and prevents approval by the author |

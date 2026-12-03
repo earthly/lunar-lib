@@ -63,10 +63,10 @@ collectors:
       satisfy what the require_non_author_approval, committers_count_as_authors
       and min_approvals inputs ask for, it reads the project's merge request
       approval policies (GitLab Ultimate) once into approval_policies.
-      required_approvals is the largest single rule that applies to the
-      default branch and can't be approved automatically, and is left out when
-      GitLab doesn't answer; other licensed-only signals degrade to their safe
-      defaults on CE/unlicensed.
+      required_approvals keeps today's sum; approval_settings.enforced_rule_approvals
+      is the largest single rule that applies to the default branch and can't be
+      approved automatically. Both are left out when GitLab doesn't answer; other
+      licensed-only signals degrade to their safe defaults on CE/unlicensed.
     mainBash: branch_protection.sh
     hook:
       type: code
@@ -167,7 +167,7 @@ inputs:
   min_approvals:
     description: |
       The vcs policy's min_approvals, to have branch-protection read approval
-      policies when no single rule requires that many. Empty leaves
+      policies when the project's rules add up to fewer. Empty leaves
       minimum-approvals on the project's rules.
     default: ""
 
@@ -211,7 +211,8 @@ example_component_json: |
           "status": "ok",
           "allow_author_approval": false,
           "allow_committer_approval": true,
-          "allow_rule_overrides": false
+          "allow_rule_overrides": false,
+          "enforced_rule_approvals": 2
         },
         "require_codeowner_review": true,
         "dismiss_stale_reviews": true,
