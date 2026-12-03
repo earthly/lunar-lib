@@ -45,8 +45,8 @@ Spec → Primary review & iterate → Secondary review → Implement & test → 
 
 ## Phase Index — read the one that matches your current phase
 
-The `agent-session-start` hook in
-[`.lunar/checks.yml`](../.lunar/checks.yml) (implemented by
+The `agent-session-start` probe in
+[`.lunar/probes.yml`](../.lunar/probes.yml) (implemented by
 [`.lunar/hooks/phase-guidance.sh`](../.lunar/hooks/phase-guidance.sh))
 identifies the phase from the PR title and state and routes you to the
 matching doc on every session start. You can also pick the phase
@@ -238,6 +238,6 @@ same mistake:
 
 - Cross-cutting issues → add to [Common Mistakes](#common-mistakes) here.
 - Phase-specific gotchas → add to the matching `phases/<phase>.md` doc.
-- Hook gaps (something a `.lunar/checks.yml` validator could have caught) → add a hook entry too.
+- Hook gaps (something a `.lunar/probes.yml` probe could have caught) → add a probe too.
 
 This is how the playbook stays useful over time.
