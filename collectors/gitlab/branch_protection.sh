@@ -68,13 +68,46 @@ REQUIRE_CODEOWNER=$(echo "$PB" | jq '.code_owner_approval_required // false')
 PUSH_LEVEL=$(echo "$PB" | jq -r '.push_access_levels[0].access_level // empty')
 MERGE_LEVEL=$(echo "$PB" | jq -r '.merge_access_levels[0].access_level // empty')
 
+# gl_get <path>: sets GL_CODE (HTTP status, 000 when nothing came back) and
+# GL_BODY. Redirects aren't followed: the API never answers with one.
+gl_get() {
+  local out
+  out=$(curl -sS -w $'\n%{http_code}' -H "PRIVATE-TOKEN: ${LUNAR_SECRET_GL_TOKEN}" "${API_BASE}$1" 2>/dev/null) || out=$'\n000'
+  GL_CODE=${out##*$'\n'}
+  GL_BODY=${out%$'\n'*}
+}
+
+# 403 and 404 are stable per project and get recorded; anything else (401,
+# 429, 5xx, a redirect, no answer) records nothing, so the last record stands.
+read_approvals() {
+  gl_get "/projects/${PROJECT_ENC}/$1"
+  case "$GL_CODE" in
+    200|403|404) ;;
+    *) echo "Error: GitLab answered HTTP ${GL_CODE} for $1 on ${PROJECT_PATH}. Nothing recorded." >&2
+       exit 1 ;;
+  esac
+}
+
+# Confirmed Free or CE: CE in /metadata, a free instance licence (19.6+), or on
+# GitLab.com a free top-level namespace.
+free_or_ce_confirmed() {
+  gl_get "/metadata"
+  if [ "$GL_CODE" = 200 ] && echo "$GL_BODY" | jq -e '.enterprise == false or .plan == "free"' >/dev/null 2>&1; then
+    return 0
+  fi
+  [ "$GITLAB_HOST" = "gitlab.com" ] || return 1
+  gl_get "/namespaces/$(printf '%s' "${PROJECT_PATH%%/*}" | jq -sRr @uri)"
+  [ "$GL_CODE" = 200 ] && echo "$GL_BODY" | jq -e '.plan == "free"' >/dev/null 2>&1
+}
+
 # Required approvals: prefer the approval_rules endpoint (the real, current
 # source on instances that enforce MR approval rules), summing approvals_required
 # across rules that apply to the default branch — a rule with no protected_branches
 # applies to all branches. Fall back to the deprecated project-level
-# approvals_before_merge, then 0. approval_rules 403s on instances without the
-# approvals feature licensed, so degrade gracefully.
-RULES=$(gl_api "/projects/${PROJECT_ENC}/approval_rules" 2>/dev/null || echo "")
+# approvals_before_merge, then 0. Unchanged, so minimum-approvals keeps its results.
+read_approvals approval_rules
+RULES_CODE=$GL_CODE
+RULES=$GL_BODY
 REQUIRED_APPROVALS=""
 if echo "$RULES" | jq -e 'type == "array" and length > 0' >/dev/null 2>&1; then
   REQUIRED_APPROVALS=$(echo "$RULES" | jq --arg b "$DEFAULT_BRANCH" '
@@ -86,11 +119,48 @@ if echo "$RULES" | jq -e 'type == "array" and length > 0' >/dev/null 2>&1; then
 fi
 # Project MR-approval settings: the approvals_before_merge fallback above, plus
 # reset_approvals_on_push (GitLab's equivalent of GitHub's dismiss_stale_reviews).
-APPROVAL_SETTINGS=$(gl_api "/projects/${PROJECT_ENC}/approvals" 2>/dev/null || echo "{}")
+read_approvals approvals
+SETTINGS_CODE=$GL_CODE
+APPROVAL_SETTINGS=$GL_BODY
 if [ -z "$REQUIRED_APPROVALS" ] || [ "$REQUIRED_APPROVALS" = "null" ]; then
   REQUIRED_APPROVALS=$(echo "$APPROVAL_SETTINGS" | jq '.approvals_before_merge // 0' 2>/dev/null || echo 0)
 fi
 DISMISS_STALE=$(echo "$APPROVAL_SETTINGS" | jq '.reset_approvals_on_push // false' 2>/dev/null || echo false)
+
+# approval_settings, for the vcs require-non-author-approval check. A rule
+# counts only if it applies to the default branch and GitLab can't approve it
+# automatically: GitLab approves a non-any_approver rule that requires more
+# approvals than it has eligible approvers once the author is removed.
+if [ "$RULES_CODE" = 200 ] && [ "$SETTINGS_CODE" = 200 ]; then
+  APPROVAL_JSON=$(jq -cn --arg b "$DEFAULT_BRANCH" \
+    --slurpfile rules <(printf '%s' "$RULES") --slurpfile s <(printf '%s' "$APPROVAL_SETTINGS") '
+    def glob_re: "^" + (gsub("(?<c>[.+?^${}()|\\[\\]\\\\])"; "\\\(.c)") | gsub("\\*"; ".*")) + "$";
+    def applies: ((.protected_branches // []) | length == 0)
+      or .applies_to_all_protected_branches == true
+      or ((.protected_branches // []) | any(.name as $n | $n == $b or (($n | contains("*")) and ($b | test($n | glob_re)))));
+    $s[0] as $s | $rules[0] as $rules
+    | if ([$s.merge_requests_author_approval, $s.merge_requests_disable_committers_approval,
+           $s.disable_overriding_approvers_per_merge_request] | all(type == "boolean")) and ($rules | type) == "array"
+      then {status: "ok",
+            allow_author_approval: $s.merge_requests_author_approval,
+            allow_committer_approval: ($s.merge_requests_disable_committers_approval | not),
+            allow_rule_overrides: ($s.disable_overriding_approvers_per_merge_request | not),
+            enforced_rule_approvals: ([ $rules[] | select(applies) | select((.approvals_required // 0) >= 1)
+              | select((.rule_type // "regular") as $t
+                  | $t == "any_approver"
+                    or ($t == "regular" and .name != "Lunar guardrails"
+                        and (((.eligible_approvers // []) | length) as $e
+                             | if $s.merge_requests_author_approval then $e >= .approvals_required
+                               else $e > .approvals_required end)))
+              | .approvals_required ] | max // 0)}
+      else {status: "unverified"} end' 2>/dev/null) || APPROVAL_JSON='{"status":"unverified"}'
+elif free_or_ce_confirmed; then
+  APPROVAL_JSON='{"status":"unsupported"}'
+elif [ "$RULES_CODE" = 403 ] || [ "$SETTINGS_CODE" = 403 ]; then
+  APPROVAL_JSON='{"status":"forbidden"}'
+else
+  APPROVAL_JSON='{"status":"unverified"}'
+fi
 
 # require_signed_commits: GitLab enforces this via the push rule
 # reject_unsigned_commits (premium). 403 on unlicensed → graceful false.
@@ -135,3 +205,6 @@ lunar collect \
       ".vcs.branch_protection.restrictions.merge_access_level" "$(level_name "$MERGE_LEVEL")"
 
 echo "$REQUIRED_CHECKS" | lunar collect -j ".vcs.branch_protection.required_checks" -
+
+# status goes on every record, so the newest of the push and -cron records wins.
+echo "$APPROVAL_JSON" | lunar collect -j ".vcs.branch_protection.approval_settings" -
