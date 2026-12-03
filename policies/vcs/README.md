@@ -56,7 +56,7 @@ With `committers_count_as_authors: "true"`, **Prevent approvals by users who add
 | GitLab, people who add commits can approve, with `committers_count_as_authors: "true"` | Fail |
 | GitLab, none of the above | Pass |
 
-Bad credentials (a revoked or expired token) fail the gitlab collector's run and record nothing, so the check keeps reading the last evidence, or finds none. Each failing GitLab setting is reported on its own. The check reads settings, not merged merge requests, so it can't show that an approval happened: GitLab auto-approves a rule whose only eligible approver is the author. An author restriction set only by a merge request approval policy doesn't show in the project's settings, so the check fails such a project.
+Bad credentials (a revoked or expired token) and an unreachable GitLab fail the gitlab collector's run, which Lunar shows as a collector error, and record nothing, so the check keeps reading the last evidence, or finds none. Each failing GitLab setting is reported on its own. The check reads settings, not merged merge requests, so it can't show that an approval happened: GitLab auto-approves a rule whose only eligible approver is the author. An author restriction set only by a merge request approval policy doesn't show in the project's settings, so the check fails such a project.
 
 ### Change Evidence Policies
 
