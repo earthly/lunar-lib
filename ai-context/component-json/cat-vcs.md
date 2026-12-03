@@ -79,14 +79,19 @@ Version control settings (GitHub, GitLab, Bitbucket, etc.).
 
 A ruleset's `bypass_actors` is omitted when the collector's token can't see it (GitHub shows it only to callers with write access to the ruleset); `[]` means nobody can bypass.
 
+`.vcs.branch_protection.approval_settings` is GitLab-only: `status` is `ok` when GitLab answered the approval rule and approval setting reads, else `forbidden` (403) or `not_found` (404). When `ok`, `allow_author_approval`, `allow_committer_approval` and `allow_rule_overrides` are GitLab's effective merge request approval settings (instance, then top-level group, then project), and `required_approvals` is written only then. As with the job token allowlist, read `status` first.
+
 `.vcs.job_token_allowlist` is GitLab-only and default-branch only. `status` is `ok` when GitLab answered, else `forbidden` (403) or `not_found` (404): unknown, never on or off. GitLab shows the setting only to Maintainers. When `ok`, `enabled` is GitLab's `inbound_enabled`, and `projects` (excluding the project itself) and `groups` count the allowlist when it's on. Every record writes `status`, and the push and `-cron` records merge newest last, so read `status` first: an older read's `enabled` can linger after a newer denied read.
 
 ## Key Policy Paths
 
 - `.vcs.default_branch` — Default branch name
 - `.vcs.branch_protection.enabled` — Protection active
-- `.vcs.branch_protection.source` — How protection was detected: `"classic"` (legacy branch protection), `"ruleset"` (GitHub rulesets), or `"none"` (neither configured)
+- `.vcs.branch_protection.source` — How protection was detected: `"classic"` (legacy branch protection), `"ruleset"` (GitHub rulesets), or `"none"` (neither configured) on GitHub; `"gitlab"` on GitLab
 - `.vcs.branch_protection.required_approvals` — Min approvals
+- `.vcs.branch_protection.approval_settings.status` — GitLab: `ok`, or why GitLab didn't say (`forbidden`, `not_found`); read it before the flags
+- `.vcs.branch_protection.approval_settings.allow_author_approval` — GitLab: merge request authors can approve their own merge requests (when `status` is `ok`)
+- `.vcs.branch_protection.approval_settings.allow_rule_overrides` — GitLab: authors can edit or remove approval rules on their own merge request (when `status` is `ok`)
 - `.vcs.branch_protection.require_codeowner_review` — CODEOWNER approval
 - `.vcs.branch_protection.rulesets[].bypass_actors` — Who can bypass each ruleset (absent when not visible to the token)
 - `.vcs.branch_protection.enforce_admins` — Classic protection applies to administrators

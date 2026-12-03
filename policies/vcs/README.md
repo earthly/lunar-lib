@@ -19,6 +19,7 @@ These policies enforce specific branch protection requirements. Use `include` to
 | `branch-protection-enabled` | Branch protection must be enabled |
 | `require-pull-request` | Pull requests must be required before merging |
 | `minimum-approvals` | Pull requests must have minimum number of approvals (configurable via `min_approvals` input) |
+| `require-non-author-approval` | Merging into the default branch must need an approval from someone other than the author. Skips when GitLab didn't say (opt-in via the `require_non_author_approval` input; default branch only; see [Non-author approval](#non-author-approval)) |
 | `require-codeowner-review` | Code owner review must be required |
 | `dismiss-stale-reviews` | Stale reviews must be dismissed on new commits |
 | `require-status-checks` | Status checks must be required to pass |
@@ -28,6 +29,31 @@ These policies enforce specific branch protection requirements. Use `include` to
 | `require-linear-history` | Linear history must be required |
 | `require-signed-commits` | Signed commits must be required |
 | `disallow-bypass-actors` | Nobody can bypass protection: no ruleset bypass actors, admins enforced and no bypass allowances under classic protection (configurable via `allowed_bypass_actors`) |
+
+### Non-author approval
+
+`require-non-author-approval` is the GitLab counterpart of a GitHub branch protection rule that requires one approval. GitHub never counts the author's own approval, so there one required approval is enough. GitLab needs three settings together, on the project or inherited from its top-level group or the instance:
+
+- an approval rule for the default branch that requires at least one approval;
+- **Prevent approval by merge request creator** (on by default);
+- **Prevent editing approval rules in merge requests** (off by default; while it's off, an author can remove the rules from their own merge request).
+
+With `committers_count_as_authors: "true"`, **Prevent approvals by users who add commits** must be on too. The check skips on every component until `require_non_author_approval` is `"true"`.
+
+| Collected data | Result |
+|---|---|
+| No `.vcs.branch_protection` | Pending during collection, then Fail (as `minimum-approvals`) |
+| Default branch not protected | Fail |
+| GitHub, at least one required approval | Pass |
+| GitHub, no required approval | Fail |
+| GitLab, approval settings not collected, or not readable (`status` is `forbidden` or `not_found`) | Skip, naming the cause |
+| GitLab, no approval rule requires an approval | Fail |
+| GitLab, authors can approve their own merge requests | Fail |
+| GitLab, authors can edit the approval rules of their merge requests | Fail |
+| GitLab, people who add commits can approve, with `committers_count_as_authors: "true"` | Fail |
+| GitLab, none of the above | Pass |
+
+Each failing GitLab setting is reported on its own. The check reads settings, not merged merge requests, so it can't show that an approval happened: GitLab auto-approves a rule whose only eligible approver is the author. An author restriction set only by a merge request approval policy doesn't show in the project's settings, so the check fails such a project.
 
 ### Change Evidence Policies
 
@@ -60,6 +86,8 @@ This policy reads from the following Component JSON paths:
 | `.vcs.branch_protection.enabled` | boolean | Whether branch protection is enabled |
 | `.vcs.branch_protection.require_pr` | boolean | Whether pull requests are required |
 | `.vcs.branch_protection.required_approvals` | integer | Number of required approvals |
+| `.vcs.branch_protection.source` | string | `gitlab`, or how GitHub protection was found (`classic`, `ruleset`, `none`) |
+| `.vcs.branch_protection.approval_settings` | object | GitLab's merge request approval settings: `status`, and `allow_author_approval`, `allow_committer_approval`, `allow_rule_overrides` when `status` is `ok` |
 | `.vcs.branch_protection.require_codeowner_review` | boolean | Whether code owner review is required |
 | `.vcs.branch_protection.dismiss_stale_reviews` | boolean | Whether stale reviews are dismissed |
 | `.vcs.branch_protection.require_status_checks` | boolean | Whether status checks are required |
@@ -97,6 +125,7 @@ policies:
       - branch-protection-enabled
       - require-pull-request
       - minimum-approvals
+      - require-non-author-approval
       - require-codeowner-review
       - dismiss-stale-reviews
       - require-status-checks
@@ -116,6 +145,7 @@ policies:
       min_approvals: 2
       allowed_merge_strategies: "squash"
       # required_default_branch: "main"
+      require_non_author_approval: "true"  # opt-in
       require_job_token_allowlist: "true"  # opt-in, GitLab only
 
   # Use include to run only specific policies
@@ -139,6 +169,16 @@ policies:
       - release-commits-merged-via-pr
     on: "domain:your-domain"
     enforcement: block-release
+
+  # Measure non-author approval on critical projects without blocking anything
+  - uses: github://earthly/lunar-lib/policies/vcs@v1.0.0
+    include:
+      - require-non-author-approval
+    on: [tier-0]
+    enforcement: score
+    with:
+      require_non_author_approval: "true"
+      # committers_count_as_authors: "true"
 
   # GitLab: measure CI/CD job token allowlist use on the dashboard without blocking anything
   - uses: github://earthly/lunar-lib/policies/vcs@v1.0.0
@@ -304,6 +344,8 @@ When branch protection policies fail, configure branch protection rules in your 
    - **Require signed commits** - Enable if required by policy
 4. Save the branch protection rule
 5. On an open pull request, comment the `/lunar rerun` command from the failure message to re-check it
+
+**`require-non-author-approval`**: on GitHub, require at least one approval in the branch protection rule or ruleset. On GitLab, in Settings → Merge requests → Merge request approvals, add an approval rule for the default branch (for example **All eligible users**, one approval), then under **Approval settings** select **Prevent approval by merge request creator** and **Prevent editing approval rules in merge requests**, plus **Prevent approvals by users who add commits** when `committers_count_as_authors` is on. Set on the top-level group, or for the instance, they lock every project below. A skip means the check isn't turned on or the collector couldn't read the settings; the gitlab collector README says which token it needs.
 
 ### Bypass and Change Evidence Policies
 
