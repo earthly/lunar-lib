@@ -53,7 +53,7 @@ This release doesn't check central policies. GitLab Ultimate's merge request app
 | GitHub, no required approval | Fail: no approval is required |
 | GitLab, the rules and settings pass | Pass |
 | GitLab, the rules and settings fall short | Fail, naming each setting that falls short and noting that central policies aren't checked |
-| GitLab, the token was denied the approval rules or settings (`403`) | Error |
+| GitLab, the token was denied the approval rules or settings (`403`) | Error: reading them needs a Maintainer's token |
 | GitLab Free or CE, confirmed | Fail: required approvals unsupported |
 | Collection finished without enough evidence, including a `404` that Free or CE doesn't explain | Fail: could not verify |
 

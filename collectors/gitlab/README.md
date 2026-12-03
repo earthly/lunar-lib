@@ -86,7 +86,7 @@ collectors:
 
 A GitLab personal or project access token with `read_api` scope. Used for all GitLab API calls (project settings, protected branches, approval rules, members, and merge-request metadata).
 
-On a private project, GitLab lists approval rules only to administrators and members with at least the Reporter role, so a token whose user is only an instance Auditor gets `403` there and `branch-protection` records `approval_settings.status: forbidden`, which the vcs `require-non-author-approval` check reports as an error. Internal and public projects answer any signed-in user.
+`approval_settings` needs a token whose user is a Maintainer of each project, or an administrator. GitLab shows a project's approval settings (`GET /projects/:id/approvals`) only to its Maintainers and Owners and to instance Auditors, and an Auditor can't list a private project's approval rules. With any other token, `branch-protection` records `approval_settings.status: forbidden`, which the vcs `require-non-author-approval` check reports as an error.
 
 ### Scheduled collection
 
@@ -160,7 +160,7 @@ The largest count among those rules goes in `approval_settings.enforced_rule_app
 | `.vcs.branch_protection` field | GitLab source |
 |---|---|
 | `required_approvals` | unchanged: the sum of `approval_rules[].approvals_required` for the rules that apply to the default branch; falls back to the deprecated `approvals_before_merge` when there are none or the rules can't be read |
-| `approval_settings.status` | `ok` when GitLab answered both `GET /projects/:id/approval_rules` and `GET /projects/:id/approvals`. `forbidden`: GitLab answered `403`, usually a user below Reporter on a private project. `unsupported`: Free or CE is confirmed, because `GET /metadata` reports `enterprise: false` or (GitLab 19.6+) `plan: free`, or on GitLab.com the top-level namespace's `plan` is `free`; this wins over a `403` or `404`. `unverified`: a `404` that isn't confirmed Free or CE, or an answer without the three settings. Every record has it, and the newest record's wins, so read it before the other fields |
+| `approval_settings.status` | `ok` when GitLab answered both `GET /projects/:id/approval_rules` and `GET /projects/:id/approvals`. `forbidden`: GitLab answered `403`, usually because the token's user isn't a Maintainer. `unsupported`: Free or CE is confirmed, because `GET /metadata` reports `enterprise: false` or (GitLab 19.6+) `plan: free`, or on GitLab.com the top-level namespace's `plan` is `free`; this wins over a `403` or `404`. `unverified`: a `404` that isn't confirmed Free or CE, or an answer without the three settings. Every record has it, and the newest record's wins, so read it before the other fields |
 | `approval_settings.allow_author_approval` | `merge_requests_author_approval`: the effective value after the instance and top-level group settings |
 | `approval_settings.allow_committer_approval` | the inverse of `merge_requests_disable_committers_approval` |
 | `approval_settings.allow_rule_overrides` | the inverse of `disable_overriding_approvers_per_merge_request`: `true` lets authors edit or remove the approval rules of their own merge request |

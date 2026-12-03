@@ -157,6 +157,7 @@ if [ "$RULES_CODE" = 200 ] && [ "$SETTINGS_CODE" = 200 ]; then
 elif free_or_ce_confirmed; then
   APPROVAL_JSON='{"status":"unsupported"}'
 elif [ "$RULES_CODE" = 403 ] || [ "$SETTINGS_CODE" = 403 ]; then
+  echo "GitLab answered HTTP ${RULES_CODE} for approval_rules and HTTP ${SETTINGS_CODE} for approvals on ${PROJECT_PATH}. Reading both needs a token whose user is a Maintainer. Recording approval_settings as forbidden." >&2
   APPROVAL_JSON='{"status":"forbidden"}'
 else
   APPROVAL_JSON='{"status":"unverified"}'

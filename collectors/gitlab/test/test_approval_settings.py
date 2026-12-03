@@ -241,6 +241,18 @@ class ApprovalSettingsTest(unittest.TestCase):
         self.assertEqual(self.approval_settings(), {"status": "forbidden"})
         self.assertEqual(self.scalar(".vcs.branch_protection.required_approvals"), "2")
 
+    def test_a_reporter_token_reads_the_rules_but_not_the_settings(self):
+        # GitLab lists approval rules to Reporters but shows the settings only to Maintainers.
+        self.protected_project(rules=[rule(required=1)])
+        self.route(SETTINGS, status(403))
+        self.route(METADATA, ok({"enterprise": True, "plan": "ultimate"}))
+        result = self.run_script()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.approval_settings(), {"status": "forbidden"})
+        self.assertEqual(self.scalar(".vcs.branch_protection.required_approvals"), "1")
+        self.assertIn("HTTP 200 for approval_rules and HTTP 403 for approvals", result.stderr)
+        self.assertIn("needs a token whose user is a Maintainer", result.stderr)
+
     def test_free_or_ce_confirmed_is_unsupported(self):
         cases = [
             ("CE", HOST, 404, {"enterprise": False}, None),

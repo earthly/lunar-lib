@@ -47,7 +47,7 @@ def main(node=None):
         if status == "forbidden":
             raise ValueError(
                 "GitLab denied Lunar's token the project's approval rules or settings (HTTP 403). "
-                "Its user needs at least the Reporter role on a private project."
+                "Reading both needs a token whose user is a Maintainer of the project."
             )
         if status == "unsupported":
             c.fail("Required approvals unsupported: this GitLab (Free or CE) can't require approvals.")
