@@ -106,10 +106,11 @@ Each run reports the projects that exist **now**; the catalog is not additive. T
 | Project unarchived | Returns on the next run |
 | Project renamed or moved between groups | Its path changes, so this is a retire plus a create: the old component is retired and a new one appears at the new path |
 | Project scheduled for deletion | Excluded, so its component is retired on the next run rather than lingering for the retention window |
+| Group scheduled for deletion | Its projects are excluded the same way |
 | Group created, service account invited | Discovered on the next run, with all its projects |
 | Service account removed from a group | The group's projects are retired on the next run |
 
-A GitLab delete is delayed, and that is why scheduled-for-deletion projects are excluded outright. `DELETE` on a project returns `202`, renames it to `<path>-deletion_scheduled-<id>`, and keeps returning it from the project listing until the retention window expires — with `archived` still `false`, so the archived filter does not catch it. Cataloging those would keep a component alive under a mangled name for weeks after someone deleted the project, which is the opposite of what "deleted projects drop out on the next run" promises. `marked_for_deletion_on` comes back in the listing already, so the exclusion costs no extra requests.
+A GitLab delete is delayed, and that is why scheduled-for-deletion projects are excluded outright. `DELETE` on a project returns `202`, renames it to `<path>-deletion_scheduled-<id>`, and keeps returning it from the project listing until the retention window expires — with `archived` still `false`, so the archived filter does not catch it. Cataloging those would keep a component alive under a mangled name for weeks after someone deleted the project, which is the opposite of what "deleted projects drop out on the next run" promises. `marked_for_deletion_on` comes back in the listing already, so the exclusion costs no extra requests. A group scheduled for deletion is renamed the same way, but the projects under it carry no flag and only their path changes, so a project below any `-deletion_scheduled-<id>` group is excluded too.
 
 A rename does not carry component history across, because Lunar's component identity is the project path. `meta.project_id` carries GitLab's numeric project ID, which is stable across renames, so the two components can be correlated after the fact.
 
@@ -191,7 +192,7 @@ catalogers:
       exclude_groups: "acme/sandbox"
 ```
 
-Entries are group paths and may be subgroups; subgroups are always included, so naming a parent covers its subtree. Both match literally, not as globs, so `acme/sandbox` leaves `acme/sandbox-tools` alone. A path GitLab does not return aborts the run, like any other failed group — skipping it would retire every component under it.
+Entries are group paths and may be subgroups; subgroups are always included, so naming a parent covers its subtree. Both match literally, not as globs, so `acme/sandbox` leaves `acme/sandbox-tools` alone. A path GitLab does not return aborts the run, like any other failed group — skipping it would retire every component under it. The exception is an entry with GitLab's deletion rename, `<path>-deletion_scheduled-<id>`, which stops resolving once the group is purged or restored. The cataloger looks the group up by that ID: if it is gone or still scheduled for deletion, the entry is skipped with a warning; if it was restored, the run fails and names its current path.
 
 ### Access through an invited group
 
@@ -311,4 +312,4 @@ Projects **shared into** a group but owned elsewhere are excluded (`with_shared=
 
 ### Rate limits
 
-GitLab returns `RateLimit-Limit`, `RateLimit-Remaining` and `RateLimit-Reset` on every API response. The cataloger reads them to pace itself as the remaining budget runs low, and retries `429` and `5xx` responses with exponential backoff, honouring `Retry-After` when GitLab sends it. Requests that fail for a non-transient reason (`401`, `403`, `404`) abort the run rather than shrinking the reported project set. Every failed attempt logs the response headers and body, including the `X-Request-Id` GitLab support asks for.
+GitLab returns `RateLimit-Limit`, `RateLimit-Remaining` and `RateLimit-Reset` on every API response. The cataloger reads them to pace itself as the remaining budget runs low, and retries `429` and `5xx` responses with exponential backoff, honouring `Retry-After` when GitLab sends it. Requests that fail for a non-transient reason (`401`, `403`, `404`) abort the run rather than shrinking the reported project set, apart from the deletion-renamed `include_groups` entries above. Every failed attempt logs the response headers and body, including the `X-Request-Id` GitLab support asks for.

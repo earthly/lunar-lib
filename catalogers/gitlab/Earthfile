@@ -1,0 +1,10 @@
+VERSION 0.8
+
+# Offline test: test-local.sh stubs curl and lunar on PATH and drives main.sh
+# against canned GitLab responses. On +base-image, the image the cataloger runs
+# in, because main.sh gets BusyBox tools there.
+test:
+    FROM --pass-args ../../+base-image
+    WORKDIR /workspace
+    COPY main.sh test-local.sh .
+    RUN ./test-local.sh

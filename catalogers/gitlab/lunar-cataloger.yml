@@ -95,7 +95,9 @@ inputs:
       "acme,globex/platform". Only these are cataloged and the instance-wide
       group listing is skipped, so the token needs access only to them.
       Subgroups are always included. Empty (the default) discovers groups
-      automatically.
+      automatically. An entry that 404s fails the run, unless it carries
+      GitLab's <path>-deletion_scheduled-<id> rename and the group is gone or
+      still scheduled for deletion; then it is skipped with a warning.
     default: ""
 
   discovery:

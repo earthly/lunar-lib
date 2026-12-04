@@ -105,6 +105,7 @@ test:
     BUILD ./catalogers/backstage+test
     BUILD --pass-args ./catalogers/backstage-catalog-info-monorepo+test
     BUILD --pass-args ./catalogers/github-org+test
+    BUILD --pass-args ./catalogers/gitlab+test
     BUILD --pass-args ./catalogers/moon+test
     BUILD ./probes/pr-title-ticket-ref+test
     BUILD ./probes/python+test
