@@ -159,7 +159,7 @@ SELECTORS = frozenset((0x180B, 0x180C, 0x180D, 0x180F, *range(0xFE00, 0xFE10), *
 
 
 class _Line:
-    """A line whose leading spaces and tabs are scanned once, however many containers read them."""
+    """A line whose runs of spaces and tabs are each scanned once, however many containers read them."""
 
     def __init__(self, text):
         self.text = text

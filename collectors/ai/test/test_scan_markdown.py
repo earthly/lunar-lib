@@ -3,8 +3,10 @@
 import contextlib
 import io
 import json
+import math
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -22,22 +24,49 @@ import scan_markdown  # noqa: E402
 SCRIPT = HERE.parent / "scan_markdown.py"
 
 
+class _OverBudget(BaseException):
+    """Raised in a timed run that uses up its CPU time budget."""
+
+
+def _cpu_seconds(run, value, budget=None):
+    """The CPU time run(value) takes, or infinity when it is stopped after `budget` seconds of CPU time."""
+    def stop(signum, frame):
+        raise _OverBudget
+
+    previous = signal.signal(signal.SIGPROF, stop) if budget else None
+    started = time.process_time()
+    try:
+        try:
+            if budget:
+                signal.setitimer(signal.ITIMER_PROF, budget)
+            run(value)
+        finally:
+            if budget:
+                signal.setitimer(signal.ITIMER_PROF, 0)
+    except _OverBudget:
+        return math.inf
+    finally:
+        if budget:
+            signal.signal(signal.SIGPROF, previous)
+    return time.process_time() - started
+
+
 def assert_linear(test, run, make, n, times=8):
     """Assert that run(make(n * times)) takes under 2 * times as long as run(make(n)), plus 10 ms.
 
     Times are CPU time, the fastest of interleaved runs, so a slow or busy machine slows both sizes
-    alike; a quadratic scan makes the larger input take about `times` times too long.
+    alike; a quadratic scan makes the larger input take about `times` times too long. A larger run
+    that takes twice as long as allowed, plus a second, is stopped and fails at once.
     """
-    def seconds(text):
-        started = time.process_time()
-        run(text)
-        return time.process_time() - started
-
     small_text, large_text = make(n), make(n * times)
-    small = large = float("inf")
+    small = large = math.inf
     for _ in range(3):
-        small = min(small, seconds(small_text))
-        large = min(large, seconds(large_text))
+        small = min(small, _cpu_seconds(run, small_text))
+        budget = 4 * times * small + 1
+        large = min(large, _cpu_seconds(run, large_text, budget))
+        if large == math.inf:
+            test.fail(f"{small:.4f}s for n={n}, and over {budget:.1f}s for {times} times that: "
+                      f"{ascii(large_text[:40])}")
     if large >= 2 * times * small + 0.01:
         test.fail(f"{small:.4f}s for n={n}, {large:.4f}s for {times} times that: {ascii(large_text[:40])}")
 
@@ -458,8 +487,8 @@ class TestThirdReviewRegressions(unittest.TestCase):
         self.assertEqual(scan(self.root, "instructions", ["AGENTS.md"])["count"], 1)
 
     def test_heading_with_a_long_whitespace_run_is_linear(self):
-        self.assertEqual(scan_markdown.headings("# a" + " " * 200000 + "b [x]\n"), ["a" + " " * 200000 + "b"])
         assert_linear(self, scan_markdown.headings, lambda n: "# a" + " " * n + "b [x]\n", 25000)
+        self.assertEqual(scan_markdown.headings("# a" + " " * 200000 + "b [x]\n"), ["a" + " " * 200000 + "b"])
 
     def test_repeated_unresolved_tokens_are_resolved_once(self):
         with mock.patch.object(scan_markdown, "resolve", wraps=scan_markdown.resolve) as resolve:
@@ -2015,9 +2044,9 @@ class TestHtmlComments(unittest.TestCase):
                         (lambda n: "- " * (n // 4) + "x\n" + "lazy <!--y-->\n" * n, 2500),
                         (lambda n: "> - " * (n // 2) + "x\n" + "lazy\n" * n, 10000),
                         (lambda n: "- " * n + "x -\n", 10000), (lambda n: "-\n" * n, 2500),
-                        # Indentation that every one of the items reads.
-                        (lambda n: "- " * n + "x\n" + " " * (2 * n) + "y", 1250),
-                        (lambda n: "- " * n + "x\n" + " " * (2 * n) + "\n" + "\t" * n + "y", 1250)):
+                        # Indentation that every one of the items reads, then a long line.
+                        (lambda n: "- " * n + "x\n" + " " * (2 * n) + "y" * (8 * n), 10000),
+                        (lambda n: "- " * n + "x\n" + " " * (2 * n) + "\n" + "\t" * n + "y" * (8 * n), 10000)):
             assert_linear(self, scan_markdown.html_comments, lambda n: make(n) + "\n", n)
 
     def test_backticks_and_link_tails_are_linear(self):
