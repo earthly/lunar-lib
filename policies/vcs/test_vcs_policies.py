@@ -49,6 +49,7 @@ check_disallow_bypass_actors = load_policy("disallow-bypass-actors")
 check_pr_commits_signed = load_policy("pr-commits-signed")
 check_release_commits_merged_via_pr = load_policy("release-commits-merged-via-pr")
 check_require_job_token_allowlist = load_policy("require-job-token-allowlist")
+check_require_non_author_approval = load_policy("require-non-author-approval")
 
 
 def make_branch_protection_data(
@@ -1385,6 +1386,121 @@ class TestRequireJobTokenAllowlist(unittest.TestCase):
 
     def test_absent_pends_during_collection(self):
         self.assertEqual(self.run_check(None, finished_=False).status, CheckStatus.PENDING)
+
+
+NAA_OPT_IN = "LUNAR_VAR_require_non_author_approval"
+NAA_COMMITTERS = "LUNAR_VAR_committers_count_as_authors"
+GOOD_GITLAB = {"status": "ok", "allow_author_approval": False, "allow_committer_approval": False,
+               "allow_rule_overrides": False, "enforced_rule_approvals": 1}
+
+
+def gitlab_bp(settings=None, **over):
+    bp = {"enabled": True, "source": "gitlab", "branch": "main", "required_approvals": 1}
+    if settings is not None:
+        bp["approval_settings"] = settings
+    bp.update(over)
+    return {"vcs": {"provider": "gitlab", "branch_protection": bp}}
+
+
+class TestRequireNonAuthorApproval(unittest.TestCase):
+    """require-non-author-approval is opt-in. On GitHub one required approval
+    passes; on GitLab the three settings and a rule GitLab can't auto-approve
+    must hold. A 403 errors; Free/CE and missing evidence fail with their own reasons."""
+
+    def run_check(self, data, finished_=True, opt_in="true", committers=None):
+        with mock.patch.dict(os.environ):
+            for var in (NAA_OPT_IN, NAA_COMMITTERS):
+                os.environ.pop(var, None)
+            if opt_in is not None:
+                os.environ[NAA_OPT_IN] = opt_in
+            if committers is not None:
+                os.environ[NAA_COMMITTERS] = committers
+            return check_require_non_author_approval(
+                Node.from_component_json(data, bundle_info={"workflows_finished": finished_}))
+
+    def test_off_by_default_and_skips_before_reading_data(self):
+        self.assertEqual(manifest_input_default("require_non_author_approval"), "false")
+        self.assertEqual(manifest_input_default("committers_count_as_authors"), "false")
+        for finished_ in (True, False):
+            check = self.run_check({}, finished_=finished_, opt_in=None)
+            self.assertEqual([r.result for r in check._results], [CheckStatus.SKIPPED])
+            self.assertIn("require_non_author_approval", skip_reason(check))
+
+    def test_no_vcs_data(self):
+        self.assertEqual(self.run_check({}, finished_=False).status, CheckStatus.PENDING)
+        check = self.run_check({})
+        self.assertEqual(check.status, CheckStatus.FAIL)
+        self.assertIn("Could not verify", check.failure_reasons[0])
+
+    def test_unprotected_default_branch_fails(self):
+        check = self.run_check(gitlab_bp(enabled=False))
+        self.assertEqual(check.status, CheckStatus.FAIL)
+        self.assertIn("not enabled on main", check.failure_reasons[0])
+
+    def test_github_needs_one_required_approval(self):
+        for source in ("classic", "ruleset"):
+            for required, want in ((1, CheckStatus.PASS), (0, CheckStatus.FAIL)):
+                with self.subTest(source=source, required=required):
+                    data = {"vcs": {"provider": "github", "branch_protection": {
+                        "enabled": True, "source": source, "branch": "main", "required_approvals": required}}}
+                    self.assertEqual(self.run_check(data).status, want)
+                    # The committer option is GitLab-only.
+                    self.assertEqual(self.run_check(data, committers="true").status, want)
+
+    def test_gitlab_passes_on_all_three_settings(self):
+        self.assertEqual(self.run_check(gitlab_bp(GOOD_GITLAB)).status, CheckStatus.PASS)
+
+    def test_gitlab_names_each_setting_that_falls_short(self):
+        cases = [
+            ({"enforced_rule_approvals": 0}, "No approval rule requires an approval"),
+            ({"allow_author_approval": True}, "Prevent approval by merge request creator"),
+            ({"allow_rule_overrides": True}, "Prevent editing approval rules in merge requests"),
+        ]
+        for change, text in cases:
+            with self.subTest(change=change):
+                check = self.run_check(gitlab_bp(dict(GOOD_GITLAB, **change)))
+                self.assertEqual(check.status, CheckStatus.FAIL)
+                self.assertIn("aren't checked yet", check.failure_reasons[0])
+                self.assertEqual(len(check.failure_reasons), 2)
+                self.assertIn(text, check.failure_reasons[1])
+
+    def test_all_failing_settings_are_reported(self):
+        check = self.run_check(gitlab_bp(dict(GOOD_GITLAB, enforced_rule_approvals=0, allow_author_approval=True,
+                                              allow_rule_overrides=True, allow_committer_approval=True)),
+                               committers="true")
+        self.assertEqual(len(check.failure_reasons), 5)
+
+    def test_committers_only_matter_with_the_input(self):
+        data = gitlab_bp(dict(GOOD_GITLAB, allow_committer_approval=True))
+        self.assertEqual(self.run_check(data).status, CheckStatus.PASS)
+        check = self.run_check(data, committers="true")
+        self.assertEqual(check.status, CheckStatus.FAIL)
+        self.assertIn("Prevent approvals by users who add commits", check.failure_reasons[1])
+
+    def test_403_is_an_error(self):
+        with self.assertRaises(ValueError) as ctx:
+            self.run_check(gitlab_bp({"status": "forbidden"}))
+        self.assertIn("HTTP 403", str(ctx.exception))
+
+    def test_confirmed_free_or_ce_is_unsupported(self):
+        check = self.run_check(gitlab_bp({"status": "unsupported"}))
+        self.assertEqual(check.status, CheckStatus.FAIL)
+        self.assertIn("Required approvals unsupported", check.failure_reasons[0])
+
+    def test_missing_or_unreadable_evidence_could_not_verify(self):
+        for settings in ({"status": "unverified"}, {"status": "ok"}, {"status": "rate_limited"}, "garbage"):
+            with self.subTest(settings=settings):
+                check = self.run_check(gitlab_bp(settings))
+                self.assertEqual(check.status, CheckStatus.FAIL)
+                self.assertIn("Could not verify", check.failure_reasons[0])
+        check = self.run_check(gitlab_bp())
+        self.assertIn("Could not verify", check.failure_reasons[0])
+        self.assertEqual(self.run_check(gitlab_bp(), finished_=False).status, CheckStatus.PENDING)
+
+    def test_minimum_approvals_is_unchanged_by_approval_settings(self):
+        data = gitlab_bp({"status": "forbidden"}, required_approvals=2)
+        self.assertEqual(check_minimum_approvals(Node.from_component_json(
+            data, bundle_info={"workflows_finished": True}), min_approvals_override=2).status, CheckStatus.PASS)
 
 
 if __name__ == "__main__":

@@ -56,8 +56,13 @@ collectors:
       rules), code-owner approval, reset-on-push (dismiss stale reviews),
       required status checks (pipeline-success and/or external status checks,
       with their names in required_checks), signed-commit and linear-history
-      enforcement, allowed force push, and push/merge access levels. Licensed-
-      only signals degrade gracefully to their safe defaults on CE/unlicensed.
+      enforcement, allowed force push, and push/merge access levels. Also
+      records the MR approval settings that decide who may approve (the author,
+      people who add commits, per-MR rule edits) under approval_settings, with
+      a status saying whether GitLab answered and enforced_rule_approvals, the
+      largest single rule that applies to the default branch and can't be
+      approved automatically. required_approvals is unchanged; other
+      licensed-only signals degrade to their safe defaults on CE/unlicensed.
     mainBash: branch_protection.sh
     hook:
       type: code
@@ -147,7 +152,7 @@ inputs:
 
 secrets:
   GL_TOKEN:
-    description: GitLab personal or project access token with `read_api` scope for API authentication. Without GL_ALLOWLIST_TOKEN, job-token-allowlist needs this token's user to be a Maintainer of each project, and a `read_api` token on a Maintainer can also read the project's CI/CD variables.
+    description: GitLab personal or project access token with `read_api` scope for API authentication. branch-protection's approval_settings, and job-token-allowlist without GL_ALLOWLIST_TOKEN, need this token's user to be a Maintainer of each project, and a `read_api` token on a Maintainer can also read the project's CI/CD variables.
   GL_ALLOWLIST_TOKEN:
     description: Optional. A fine-grained personal access token (GitLab 19.2+) from a Maintainer, with only Job Token Scope Read and Job Token Scope Allowlist Read. job-token-allowlist uses it instead of GL_TOKEN. Like every collector secret, it reaches every collector's environment.
 
@@ -181,6 +186,13 @@ example_component_json: |
         "branch": "main",
         "require_pr": true,
         "required_approvals": 2,
+        "approval_settings": {
+          "status": "ok",
+          "allow_author_approval": false,
+          "allow_committer_approval": true,
+          "allow_rule_overrides": false,
+          "enforced_rule_approvals": 2
+        },
         "require_codeowner_review": true,
         "dismiss_stale_reviews": true,
         "require_status_checks": true,

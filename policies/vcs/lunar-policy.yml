@@ -46,6 +46,15 @@ policies:
     mainPython: ./minimum-approvals.py
     keywords: ["code review", "approvals", "required reviewers"]
 
+  - name: require-non-author-approval
+    description: |
+      Opt-in (`require_non_author_approval: "true"`). Merging into the default
+      branch must need an approval from someone other than the author. Errors
+      when Lunar's GitLab token can't read the approval rules.
+    mainPython: ./require-non-author-approval.py
+    runs_on: [default-branch]
+    keywords: ["segregation of duties", "four eyes", "self-approval", "approval rules", "merge request approvals", "code review"]
+
   - name: require-codeowner-review
     description: |
       Requires approval from designated code owners defined in CODEOWNERS file.
@@ -172,6 +181,19 @@ inputs:
       Set to `"true"` to run `require-job-token-allowlist`. Off by default, so
       importing the whole policy, at any enforcement level, doesn't start
       failing GitLab projects whose job token allowlist is off.
+    default: "false"
+  require_non_author_approval:
+    description: |
+      Set to `"true"` to run `require-non-author-approval`. Off by default, so
+      importing the whole policy, at any enforcement level, doesn't start
+      failing GitLab projects, which let merge request authors edit approval
+      rules unless a setting stops them.
+    default: "false"
+  committers_count_as_authors:
+    description: |
+      GitLab only. Set to `"true"` and `require-non-author-approval` also fails
+      a project where someone who added commits to a merge request can approve
+      it.
     default: "false"
   allowed_bypass_actors:
     description: |

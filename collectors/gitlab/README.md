@@ -55,7 +55,7 @@ This integration provides the following collectors (use `include` to select a su
 |----------------------|----------------------------------------------------------------------------------------------------------------------------------------------------------------------|
 | `merge-request`      | Populates `.vcs.pr.*` with the metadata of the MR being evaluated (title, description, branches, author, labels, draft, state, URL). Runs only in merge-request context. This is the GitLab source of `.vcs.pr.*` that the ticket and change-management policies consume. |
 | `repository`         | Collects basic project settings including visibility, default branch, topics, and the merge method mapped onto `.vcs.merge_strategies`.                               |
-| `branch-protection`  | Collects protected-branch config, MR approval rules, external status checks, and push rules for the default branch, normalized into `.vcs.branch_protection` with `source: "gitlab"`. |
+| `branch-protection`  | Collects protected-branch config, MR approval rules and approval settings, external status checks, and push rules for the default branch, normalized into `.vcs.branch_protection` with `source: "gitlab"`. |
 | `access-permissions` | Collects project members and shared groups (does not expand group memberships).                                                                                      |
 | `job-token-allowlist` | Reads whether the project limits which projects' CI/CD job tokens can access it, and how many projects and groups its allowlist holds. Default branch only; needs a Maintainer's token (see [Job token allowlist](#job-token-allowlist)). |
 | `repository-cron` | `repository` on a schedule instead of on push (see [Scheduled collection](#scheduled-collection)). |
@@ -85,6 +85,8 @@ collectors:
 ### `GL_TOKEN`
 
 A GitLab personal or project access token with `read_api` scope. Used for all GitLab API calls (project settings, protected branches, approval rules, members, and merge-request metadata).
+
+`approval_settings` needs a token whose user is a Maintainer of each project, or an administrator. GitLab shows a project's approval settings (`GET /projects/:id/approvals`) only to its Maintainers and Owners and to instance Auditors, and an Auditor can't list a private project's approval rules. With any other token, `branch-protection` records `approval_settings.status: forbidden`, which the vcs `require-non-author-approval` check reports as an error.
 
 ### Scheduled collection
 
@@ -139,17 +141,36 @@ Set the `gitlab_host` input to your instance host; the API base is derived from 
 
 GitLab exposes a single `merge_method` (`merge`, `rebase_merge`, `ff`) plus squash options rather than GitHub's three independent booleans. These are normalized onto `.vcs.merge_strategies.allow_merge_commit` / `allow_rebase_merge` / `allow_squash_merge` so the shared `vcs` policy applies unchanged.
 
+### Approval rules
+
+`branch-protection` (and `branch-protection-cron`) records what `require-non-author-approval` needs in `approval_settings`, from the project's own rules and settings. Central (GitLab Ultimate) merge request approval policies aren't read in this release.
+
+**Which approval rules count.** A rule counts when it applies to the default branch (all protected branches, all branches, or a listed protected branch matching it) and actually requires an approval:
+
+- `any_approver` rules ("All eligible users") with at least one required approval always count. GitLab never approves them automatically.
+- `regular` rules count only while GitLab can't approve them automatically, which it does once fewer eligible approvers are left than the rule requires. GitLab leaves out the author when author approval is prevented and, while **Prevent approvals by users who add commits** is on, everyone the merge request's commits name as author or committer. The author writes that commit metadata, so with that setting on no `regular` rule counts. Otherwise a rule needs more eligible approvers than it requires when author approval is prevented, and at least as many when it isn't.
+- `report_approver` rules apply only when a report triggers them, so they don't count. Neither does Lunar's own merge-gate rule (`Lunar guardrails`), which only Lunar's account can approve.
+
+The largest count among those rules goes in `approval_settings.enforced_rule_approvals`. `minimum-approvals` keeps reading `required_approvals`, which is unchanged.
+
+On GitLab.com, a group that drops to the Free plan keeps its approval rules and settings, and the API still returns them, but GitLab stops enforcing them. The collector doesn't read the plan when those reads succeed, so the check can pass there.
+
 ### Branch-protection field mapping
 
 `.vcs.branch_protection` is normalized so the shared `vcs` policy checks evaluate GitLab the same as GitHub:
 
 | `.vcs.branch_protection` field | GitLab source |
 |---|---|
-| `required_approvals` | sum of `approval_rules[].approvals_required` for the default branch; falls back to the deprecated `approvals_before_merge` |
+| `required_approvals` | unchanged: the sum of `approval_rules[].approvals_required` for the rules that apply to the default branch; falls back to the deprecated `approvals_before_merge` when there are none or the rules can't be read |
+| `approval_settings.status` | `ok` when GitLab answered both `GET /projects/:id/approval_rules` and `GET /projects/:id/approvals`. `forbidden`: GitLab answered `403`, usually because the token's user isn't a Maintainer. `unsupported`: Free or CE is confirmed, because `GET /metadata` reports `enterprise: false` or (GitLab 19.6+) `plan: free`, or on GitLab.com the top-level namespace's `plan` is `free`; this wins over a `403` or `404`. `unverified`: a `404` that isn't confirmed Free or CE, or an answer without the three settings. Every record has it, and the newest record's wins, so read it before the other fields |
+| `approval_settings.allow_author_approval` | `merge_requests_author_approval`: the effective value after the instance and top-level group settings |
+| `approval_settings.allow_committer_approval` | the inverse of `merge_requests_disable_committers_approval` |
+| `approval_settings.allow_rule_overrides` | the inverse of `disable_overriding_approvers_per_merge_request`: `true` lets authors edit or remove the approval rules of their own merge request |
+| `approval_settings.enforced_rule_approvals` | the largest `approvals_required` of a single rule that applies to the default branch and that GitLab can't approve automatically (see [Approval rules](#approval-rules)) |
 | `require_status_checks` / `required_checks` | `only_allow_merge_if_pipeline_succeeds`, **and** configured **External Status Checks** (their names populate `required_checks`) |
 | `require_codeowner_review` | protected branch `code_owner_approval_required` |
 | `dismiss_stale_reviews` | MR approval setting `reset_approvals_on_push` |
 | `require_signed_commits` | push rule `reject_unsigned_commits` |
 | `require_linear_history` | `merge_method == "ff"` (fast-forward merges enforce linear history) |
 
-Approval rules, external status checks, and push rules are GitLab **premium/Ultimate** features; on CE/unlicensed instances those endpoints return `403` and the corresponding fields degrade to their safe defaults (`0` / `false`). GitHub's `require_branches_up_to_date` has no GitLab equivalent and is left unset (the `require-branches-up-to-date` check is GitHub-specific).
+Approval rules and settings, external status checks, and push rules are GitLab **premium/Ultimate** features. On the approval rule and setting reads, a `403` is recorded as `forbidden` and a `404` as `unverified`, unless Free or CE is confirmed (`unsupported`); `required_approvals` keeps its old fallback for `minimum-approvals`. Bad credentials (`401`), rate limits (`429`), `5xx` and network failures record nothing and fail the run, which Lunar shows as a collector error, so an earlier result stands. External status checks and push rules still degrade to their safe defaults (`false`) on CE/unlicensed instances. GitHub's `require_branches_up_to_date` has no GitLab equivalent and is left unset (the `require-branches-up-to-date` check is GitHub-specific).

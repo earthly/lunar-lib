@@ -41,25 +41,35 @@ class Base(unittest.TestCase):
 
     def _write_stubs(self):
         # curl stub: keys off the URL (last arg), returns a per-endpoint fixture
-        # from $MOCK_DIR (empty defaults if the fixture is absent).
+        # from $MOCK_DIR (empty defaults if the fixture is absent). With a
+        # `-w '%{http_code}'` argument it also prints the status: <key>.status
+        # in $MOCK_DIR, else 200.
         self._stub(
             "curl",
             textwrap.dedent(
                 """\
                 #!/bin/sh
                 url=""
-                for a in "$@"; do url="$a"; done
+                code=""
+                for a in "$@"; do
+                  url="$a"
+                  case "$a" in *http_code*) code=1 ;; esac
+                done
                 case "$url" in
-                  */merge_requests/*)   cat "$MOCK_DIR/mr.json" ;;
-                  */approval_rules)     cat "$MOCK_DIR/approval_rules.json" 2>/dev/null || echo '[]' ;;
-                  */external_status_checks) cat "$MOCK_DIR/external_status_checks.json" 2>/dev/null || echo '[]' ;;
-                  */push_rule)          cat "$MOCK_DIR/push_rule.json" 2>/dev/null || echo '{}' ;;
-                  */approvals)          cat "$MOCK_DIR/approvals.json" 2>/dev/null || echo '{}' ;;
-                  */protected_branches) cat "$MOCK_DIR/protected.json" 2>/dev/null || echo '[]' ;;
-                  */members/all*)       cat "$MOCK_DIR/members.json" 2>/dev/null || echo '[]' ;;
-                  */projects/*)         cat "$MOCK_DIR/project.json" 2>/dev/null || echo '{}' ;;
-                  *)                    echo '{}' ;;
+                  */merge_requests/*)   key=mr; empty='' ;;
+                  */approval_rules)     key=approval_rules; empty='[]' ;;
+                  */external_status_checks) key=external_status_checks; empty='[]' ;;
+                  */push_rule)          key=push_rule; empty='{}' ;;
+                  */approvals)          key=approvals; empty='{}' ;;
+                  */protected_branches) key=protected; empty='[]' ;;
+                  */members/all*)       key=members; empty='[]' ;;
+                  */metadata)           key=metadata; empty='{}' ;;
+                  */namespaces/*)       key=namespace; empty='{}' ;;
+                  */projects/*)         key=project; empty='{}' ;;
+                  *)                    key=none; empty='{}' ;;
                 esac
+                if [ -f "$MOCK_DIR/$key.json" ]; then cat "$MOCK_DIR/$key.json"; else echo "$empty"; fi
+                if [ -n "$code" ]; then printf '\\n%s' "$(cat "$MOCK_DIR/$key.status" 2>/dev/null || echo 200)"; fi
                 """
             ),
         )
