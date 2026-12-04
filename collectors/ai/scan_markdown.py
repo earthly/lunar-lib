@@ -158,41 +158,55 @@ ZERO_WIDTH = frozenset((0x180E, 0x200B, 0x200C, 0x200D, 0xFEFF, *range(0x2060, 0
 SELECTORS = frozenset((0x180B, 0x180C, 0x180D, 0x180F, *range(0xFE00, 0xFE10), *range(0xE0100, 0xE01F0)))
 
 
-def _indent(rest, column):
-    """(columns, characters) of the spaces and tabs that start `rest`, which starts at `column`."""
-    width = 0
-    count = 0
-    for char in rest:
-        if char == " ":
-            width += 1
-        elif char == "\t":
-            width += 4 - (column + width) % 4
-        else:
-            break
-        count += 1
-    return width, count
+class _Line:
+    """A line whose leading spaces and tabs are scanned once, however many containers read them."""
+
+    def __init__(self, text):
+        self.text = text
+        # The last scan: from text[start:] to the first character that isn't a space or tab, and its column.
+        self.start = self.first = -1
+        self.column = 0
+
+    def indent(self, pos, pad, column):
+        """(columns, end) of the spaces and tabs that start `pad` spaces followed by text[pos:], which start
+        at `column`: `end` is the index of the first character after them."""
+        if not self.start <= pos <= self.first:
+            text, end, at = self.text, pos, column + pad
+            while end < len(text):
+                char = text[end]
+                if char == " ":
+                    at += 1
+                elif char == "\t":
+                    at += 4 - at % 4
+                else:
+                    break
+                end += 1
+            self.start, self.first, self.column = pos, end, at
+        return self.column - column, self.first
 
 
-def _dedent(rest, column, columns):
-    """(rest, column) after removing up to `columns` columns of leading spaces and tabs.
+def _dedent(line, pos, pad, column, columns):
+    """(pos, pad, column) after removing up to `columns` columns of leading spaces and tabs
+    from `pad` spaces followed by line[pos:], which start at `column`.
 
-    A tab that is only partly removed leaves the rest of its width as spaces.
+    A tab that is only partly removed leaves the rest of its width as `pad` spaces.
     """
-    taken = 0
-    index = 0
-    while index < len(rest) and taken < columns:
-        char = rest[index]
+    taken = min(pad, columns)
+    if taken < pad:
+        return pos, pad - taken, column + taken
+    while pos < len(line) and taken < columns:
+        char = line[pos]
         if char == " ":
             taken += 1
         elif char == "\t":
             width = 4 - (column + taken) % 4
             if taken + width > columns:
-                return " " * (taken + width - columns) + rest[index + 1:], column + columns
+                return pos + 1, taken + width - columns, column + columns
             taken += width
         else:
             break
-        index += 1
-    return rest[index:], column + taken
+        pos += 1
+    return pos, 0, column + taken
 
 
 def _html_start(content, in_paragraph):
@@ -278,12 +292,14 @@ def leaf_blocks(text, strip=False):
     maybe_empty = []  # items opened without content that may still have none
     leaf = None  # [kind, lines, extra]: extra is (char, length) for a fence, the end pattern for HTML
     for number, line in _lines(text):
-        rest, column = line, 0
+        # The rest of the line is `pad` spaces followed by line[pos:], starting at `column`.
+        pos, pad, column = 0, 0, 0
+        cursor = _Line(line)
         matched = 0
         skip = False
         for container in containers:
-            width, count = _indent(rest, column)
-            if container is not QUOTE and count == len(rest):
+            width, end = cursor.indent(pos, pad, column)
+            if container is not QUOTE and end == len(line):
                 # cmark skips a blank line that reaches a list right after another one, unless indented.
                 if container.after_blank and width == 0:
                     skip = True
@@ -292,32 +308,29 @@ def leaf_blocks(text, strip=False):
             elif container is not QUOTE:
                 container.after_blank = False
             if container is QUOTE:
-                if width >= 4 or rest[count:count + 1] != ">":
+                if width >= 4 or line[end:end + 1] != ">":
                     break
-                rest, column = rest[count + 1:], column + width + 1
-                if rest[:1] == " ":
-                    rest, column = rest[1:], column + 1
-                elif rest[:1] == "\t":
-                    rest, column = _dedent(rest, column, 1)
-            elif count == len(rest):
+                # The marker and one optional column of space after it.
+                pos, pad, column = _dedent(line, end + 1, 0, column + width + 1, 1)
+            elif end == len(line):
                 # A blank line keeps an item that has no content yet only when indented as far as its content.
                 if container.empty and width < container.width:
                     break
-                rest, column = _dedent(rest, column, container.width)
+                pos, pad, column = _dedent(line, pos, pad, column, container.width)
             elif width >= container.width:
-                rest, column = _dedent(rest, column, container.width)
+                pos, pad, column = _dedent(line, pos, pad, column, container.width)
             else:
                 break
             matched += 1
         if skip:
             continue
         all_matched = matched == len(containers)
-        blank = not rest.strip(" \t")
+        blank = cursor.indent(pos, pad, column)[1] == len(line)
 
         if leaf and leaf[0] == "fence":
             if all_matched:
-                width, count = _indent(rest, column)
-                closing = FENCE_CLOSE.match(rest[count:])
+                width, end = cursor.indent(pos, pad, column)
+                closing = FENCE_CLOSE.match(line[end:])
                 if width < 4 and closing and closing.group(1)[0] == leaf[2][0] and len(closing.group(1)) >= leaf[2][1]:
                     leaf = None
                 continue
@@ -328,6 +341,7 @@ def leaf_blocks(text, strip=False):
                     yield leaf[0], leaf[1]
                     leaf = None
                     continue
+                rest = " " * pad + line[pos:]
                 leaf[1].append((number, rest))
                 if leaf[2] is not None and leaf[2].search(rest):
                     yield leaf[0], leaf[1]
@@ -336,7 +350,7 @@ def leaf_blocks(text, strip=False):
             yield leaf[0], leaf[1]
             leaf = None
         elif leaf and leaf[0] == "code":
-            if all_matched and (blank or _indent(rest, column)[0] >= 4):
+            if all_matched and (blank or cursor.indent(pos, pad, column)[0] >= 4):
                 continue
             leaf = None
 
@@ -344,36 +358,30 @@ def leaf_blocks(text, strip=False):
         breaks = None
         # Open new block quotes and list items.
         while True:
-            width, count = _indent(rest, column)
-            content = rest[count:]
-            if not content or width >= 4:
+            width, start = cursor.indent(pos, pad, column)
+            if start == len(line) or width >= 4:
                 break
-            if content[0] == ">":
+            if line[start] == ">":
                 opened = QUOTE
-                rest, column = content[1:], column + width + 1
-                if rest[:1] == " ":
-                    rest, column = rest[1:], column + 1
-                elif rest[:1] == "\t":
-                    rest, column = _dedent(rest, column, 1)
+                pos, pad, column = _dedent(line, start + 1, 0, column + width + 1, 1)
             else:
-                marker = LIST_MARKER.match(content)
+                marker = LIST_MARKER.match(line, start)
                 if marker and breaks is None:
                     breaks = _ThematicBreaks(line)
-                # content begins at a non-blank character, so it is the end of the line.
-                if not marker or breaks.at(len(line) - len(content)) or (
-                        in_paragraph and all_matched and SETEXT_UNDERLINE.match(content)):
+                if not marker or breaks.at(start) or (
+                        in_paragraph and all_matched and SETEXT_UNDERLINE.match(line[start:])):
                     break
-                after = content[marker.end():]
-                spaces, _ = _indent(after, column + width + marker.end())
-                empty = not after.strip(" \t")
+                length = marker.end() - start
+                spaces, after_end = cursor.indent(marker.end(), 0, column + width + length)
+                empty = after_end == len(line)
                 # Only a paragraph continued in its own containers limits what may interrupt it.
                 if in_paragraph and all_matched and (
                         empty or (marker.group(2) is not None and int(marker.group(2)) != 1)):
                     break
                 if empty or spaces >= 5:
                     spaces = 1
-                opened = _Item(width + marker.end() + spaces, empty)
-                rest, column = _dedent(after, column + width + marker.end(), spaces)
+                opened = _Item(width + length + spaces, empty)
+                pos, pad, column = _dedent(line, marker.end(), 0, column + width + length, spaces)
             if in_paragraph:
                 yield leaf[0], leaf[1]
                 leaf, in_paragraph = None, False
@@ -384,9 +392,10 @@ def leaf_blocks(text, strip=False):
                 maybe_empty.append(opened)
             matched = len(containers)
             all_matched = True
-        blank = not rest.strip(" \t")
-        width, count = _indent(rest, column)
-        content = rest[count:]
+        rest = " " * pad + line[pos:]
+        width, start = cursor.indent(pos, pad, column)
+        blank = start == len(line)
+        content = line[start:]
 
         if in_paragraph:
             if blank:
