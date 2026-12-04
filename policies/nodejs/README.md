@@ -17,7 +17,7 @@ This plugin provides the following policies (use `include` to select a subset):
 | `engines-pinned` | Ensures engines.node is set in package.json |
 | `min-node-version` | Ensures minimum Node.js version |
 | `min-node-version-cicd` | Ensures minimum Node.js version in CI/CD |
-| `packed-entrypoints-exist` | Ensures packed npm packages hold the files named by main, bin and exports |
+| `packed-entrypoints-exist` | Ensures packages packed with npm, pnpm or Yarn hold the files named by main, bin and exports |
 
 ### Version comparison
 
@@ -44,13 +44,13 @@ with:
 
 ### Packed entry points
 
-`packed-entrypoints-exist` reads what the `nodejs` collector's `npm-packed-entrypoints` sub-collector found inside each archive a CI `npm pack` wrote. That sub-collector is off until its `npm_pack_destination` input is set; see [Inspecting packed packages](https://github.com/earthly/lunar-lib/tree/main/collectors/nodejs#inspecting-packed-packages).
+`packed-entrypoints-exist` reads what the `nodejs` collector's `npm-packed-entrypoints`, `pnpm-packed-entrypoints` and `yarn-packed-entrypoints` sub-collectors found inside each archive a CI `npm pack`, `pnpm pack` or `yarn pack` wrote. Each is off until its destination input (`npm_pack_destination`, `pnpm_pack_destination`, `yarn_pack_destination`) is set; see [Inspecting packed packages](https://github.com/earthly/lunar-lib/tree/main/collectors/nodejs#inspecting-packed-packages).
 
 | What CI recorded | Result |
 |------------------|--------|
 | At least one file was checked and every checked file is in the archive | Passes. Entries that can't be evaluated yet stay listed in `unsupported_targets` |
 | A file named by `main`, `bin` or `exports` is not in the archive | Fails, naming the import, the file and the run |
-| The archive could not be inspected, or `npm pack` left none | Fails with the reason |
+| The archive could not be inspected, or the pack left none | Fails with the reason |
 | The package names no file the check can verify | Skips |
 | No archive was inspected | Skips, or fails with `require_packed_entrypoints: "true"` |
 
@@ -76,7 +76,7 @@ This policy reads from the following Component JSON paths:
 | `.lang.nodejs.engines_node` | string | [`nodejs`](https://github.com/earthly/lunar-lib/tree/main/collectors/nodejs) collector |
 | `.lang.nodejs.version` | string | [`nodejs`](https://github.com/earthly/lunar-lib/tree/main/collectors/nodejs) collector |
 | `.lang.nodejs.cicd.cmds` | array | [`nodejs`](https://github.com/earthly/lunar-lib/tree/main/collectors/nodejs) collector |
-| `.lang.nodejs.packed_packages` | array | [`nodejs`](https://github.com/earthly/lunar-lib/tree/main/collectors/nodejs) collector (`npm-packed-entrypoints`) |
+| `.lang.nodejs.packed_packages` | array | [`nodejs`](https://github.com/earthly/lunar-lib/tree/main/collectors/nodejs) collector (`npm-packed-entrypoints`, `pnpm-packed-entrypoints`, `yarn-packed-entrypoints`) |
 | `.lang.nodejs.project_exists` | boolean | [`nodejs`](https://github.com/earthly/lunar-lib/tree/main/collectors/nodejs) collector |
 
 **Note:** Ensure the corresponding collector(s) are configured before enabling this policy.
@@ -177,4 +177,4 @@ When this policy fails, you can resolve it by:
 3. **engines-pinned**: Add `"engines": { "node": ">=18" }` to package.json to communicate the required version.
 4. **min-node-version**: Update your project's Node.js version and `.nvmrc`, `.node-version`, or `engines.node`.
 5. **min-node-version-cicd**: Update your CI/CD pipeline (GitHub Actions `node-version` or Docker base image).
-6. **packed-entrypoints-exist**: Run `npm pack --dry-run` and compare the files it lists with the path in the message. If the file is never built, fix the build or the path in `package.json`. If it is built but not packed, add it to the `files` list or remove it from `.npmignore`. For an archive that could not be inspected, pack into a new, empty directory and make sure the job stops when `npm pack` fails.
+6. **packed-entrypoints-exist**: List the files your package manager packs (for example `npm pack --dry-run`) and compare them with the path in the message. If the file is never built, fix the build or the path in `package.json`, or in `publishConfig` when pnpm or Yarn 2+ packs it. If it is built but not packed, add it to the `files` list or remove it from `.npmignore`. For an archive that could not be inspected, pack into a new, empty directory and make sure the job stops when the pack fails.

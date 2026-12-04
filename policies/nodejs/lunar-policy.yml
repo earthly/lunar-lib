@@ -63,7 +63,7 @@ policies:
       promises in main, bin and exports, so a public import, the default file or a
       command can't point at a file the package doesn't ship.
     mainPython: checks/packed_entrypoints_exist.py
-    keywords: ["npm pack", "package exports", "missing files", "npm publish"]
+    keywords: ["npm pack", "pnpm pack", "yarn pack", "package exports", "missing files", "npm publish"]
 
 inputs:
   min_node_version:
@@ -73,5 +73,5 @@ inputs:
     description: Minimum Node.js version for node commands in CI, in the same forms as min_node_version
     default: "18"
   require_packed_entrypoints:
-    description: Set to "true" to fail packed-entrypoints-exist, instead of skipping, when CI inspected no packed npm package for a Node.js project. Needs the nodejs collector's project and npm-packed-entrypoints sub-collectors
+    description: Set to "true" to fail packed-entrypoints-exist, instead of skipping, when CI inspected no packed npm package for a Node.js project. Needs the nodejs collector's project sub-collector and the npm-, pnpm- or yarn-packed-entrypoints sub-collector you pack with
     default: "false"
