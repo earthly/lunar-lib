@@ -8,7 +8,6 @@ import os
 import re
 import sys
 import tempfile
-import time
 import unittest
 from pathlib import Path
 
@@ -17,8 +16,10 @@ from markdown_it import MarkdownIt
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
+sys.path.insert(0, str(HERE))
 
 import scan_markdown  # noqa: E402
+from test_scan_markdown import assert_linear  # noqa: E402
 
 SETTINGS = settings(derandomize=True, max_examples=300, deadline=None,
                     suppress_health_check=[HealthCheck.too_slow, HealthCheck.data_too_large])
@@ -181,29 +182,28 @@ class TestHiddenUnicodeProperties(unittest.TestCase):
 
 class TestRobustness(unittest.TestCase):
     def scan_all(self, text):
-        start = time.monotonic()
         scan_markdown.headings(text)
         list(scan_markdown.raw_references(text))
         scan_markdown.hidden_unicode(text)
         scan_markdown.html_comments(text)
-        return time.monotonic() - start
 
     @SETTINGS
     @given(st.text(max_size=3000))
     def test_arbitrary_text_never_raises(self, text):
-        self.assertLess(self.scan_all(text), 2)
+        self.scan_all(text)
+        assert_linear(self, self.scan_all, lambda n: text * n, 1)
 
     @SETTINGS
     @given(st.text(min_size=1, max_size=12), st.integers(1000, 20000))
-    def test_long_repetitive_lines_stay_fast(self, unit, times):
-        self.assertLess(self.scan_all(unit * times), 2)
+    def test_long_repetitive_lines_are_linear(self, unit, times):
+        assert_linear(self, self.scan_all, lambda n: unit * n, times // 8)
 
     @settings(derandomize=True, max_examples=100, deadline=None)
     @given(st.lists(st.sampled_from(["[", "]", "(", ")", "!", "\\", "`", "@", "#", " ", "<", ">", "a", "/", ".md",
                                      "\"", "'", "-", "*", "~", "\t", "\n", "    "]),
                     min_size=1, max_size=200))
     def test_markdown_punctuation_soup(self, parts):
-        self.assertLess(self.scan_all("".join(parts) * 50), 2)
+        assert_linear(self, self.scan_all, lambda n: "".join(parts) * n, 6)
 
 
 WORD = st.text(alphabet="abcdefghijklmnopqrstuvwxyz", min_size=1, max_size=8)

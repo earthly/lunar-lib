@@ -39,6 +39,26 @@ def load_policy(filename):
     return module.main
 
 
+def assert_scales(test, run, small, large, growth):
+    """Assert that run(large) takes under 2 * growth times as long as run(small), plus 10 ms, where
+    `large` is `growth` times the size of `small`.
+
+    Times are CPU time, the fastest of interleaved runs, so a slow or busy machine slows both sizes
+    alike; a quadratic step makes the larger input take about `growth` times too long.
+    """
+    def seconds(value):
+        started = time.process_time()
+        run(value)
+        return time.process_time() - started
+
+    small_time = large_time = float("inf")
+    for _ in range(3):
+        small_time = min(small_time, seconds(small))
+        large_time = min(large_time, seconds(large))
+    if large_time >= 2 * growth * small_time + 0.01:
+        test.fail(f"{small_time:.4f}s, then {large_time:.4f}s for {growth} times the input")
+
+
 @contextlib.contextmanager
 def env(**values):
     """Set policy inputs (LUNAR_VAR_*) for the duration of a block."""
@@ -804,18 +824,24 @@ class TestInstructionChainLength(unittest.TestCase):
             self.assertIn("Claude Code working at the component root loads 100 bytes of instructions (max 99) "
                           "from AGENTS.md (100 bytes).", text)
 
-    def test_wide_and_deep_trees_are_fast(self):
-        wide = [{"path": f"s{i}/AGENTS.md", "dir": f"s{i}", "bytes": 10, "imports": []} for i in range(5000)]
-        wide += [{"path": f"s{i}/CLAUDE.md", "dir": f"s{i}", "filename": "CLAUDE.md", "bytes": 5}
-                 for i in range(0, 5000, 2)]
-        deep, directory = [], "."
-        for depth in range(200):
-            directory = f"d{depth}" if directory == "." else f"{directory}/d{depth}"
-            deep.append({"path": f"{directory}/AGENTS.md", "dir": directory, "bytes": 1, "imports": []})
-        started = time.monotonic()
-        self.assertEqual(self.loads(wide)["Codex"][2], 10)
-        self.assertEqual(self.loads(deep)["Claude Code"][2], 200)
-        self.assertLess(time.monotonic() - started, 5.0)
+    def test_wide_and_deep_trees_scale(self):
+        def wide(count):
+            files = [{"path": f"s{i}/AGENTS.md", "dir": f"s{i}", "bytes": 10, "imports": []} for i in range(count)]
+            return files + [{"path": f"s{i}/CLAUDE.md", "dir": f"s{i}", "filename": "CLAUDE.md", "bytes": 5}
+                            for i in range(0, count, 2)]
+
+        def deep(depth):
+            files, directory = [], "."
+            for level in range(depth):
+                directory = f"d{level}" if directory == "." else f"{directory}/d{level}"
+                files.append({"path": f"{directory}/AGENTS.md", "dir": directory, "bytes": 1, "imports": []})
+            return files
+
+        self.assertEqual(self.loads(wide(5000))["Codex"][2], 10)
+        self.assertEqual(self.loads(deep(200))["Claude Code"][2], 200)
+        assert_scales(self, self.loads, wide(625), wide(5000), 8)
+        # Twice as deep is four times the input: the paths are twice as long.
+        assert_scales(self, self.loads, deep(50), deep(100), 4)
 
     def test_codex_reads_no_imports(self):
         files = [{"path": "AGENTS.md", "dir": ".", "bytes": 100, "imports": [{"path": "big.md", "bytes": 900}]}]
@@ -951,17 +977,19 @@ class TestInstructionChainLength(unittest.TestCase):
         status, text = self._run("99", [{"path": "AGENTS.md", "dir": ".", "bytes": 100, "imports": []}])
         self.assertIn("Claude Code working at the component root loads 100 bytes", text)
 
-    def test_deep_trees_stay_fast(self):
-        files = []
-        directory = "."
-        for depth in range(40):
-            for name in ("AGENTS.md", "CLAUDE.md", "GEMINI.md", "AGENTS.override.md"):
-                files.append({"path": f"{directory}/{name}" if directory != "." else name,
-                              "dir": directory, "filename": name, "bytes": 100 + depth, "imports": []})
-            directory = f"d{depth}" if directory == "." else f"{directory}/d{depth}"
-        started = time.monotonic()
-        status, text = self._run("100", files)
-        self.assertLess(time.monotonic() - started, 5)
+    def test_deep_trees_scale(self):
+        def tree(depth):
+            files, directory = [], "."
+            for level in range(depth):
+                for name in ("AGENTS.md", "CLAUDE.md", "GEMINI.md", "AGENTS.override.md"):
+                    files.append({"path": f"{directory}/{name}" if directory != "." else name,
+                                  "dir": directory, "filename": name, "bytes": 100 + level, "imports": []})
+                directory = f"d{level}" if directory == "." else f"{directory}/d{level}"
+            return files
+
+        # Twice as deep is four times the input: the paths are twice as long.
+        assert_scales(self, lambda files: self._run("100", files), tree(20), tree(40), 4)
+        status, text = self._run("100", tree(40))
         self.assertEqual(status, CheckStatus.FAIL)
         # claude-md-and-agents-md reads AGENTS.md and CLAUDE.md in every directory; the message names the
         # five largest of those 80 files.
@@ -2041,14 +2069,15 @@ class TestAgentDocsLinked(unittest.TestCase):
         self.assertIn("12 agent docs no AGENTS.md links to", text)
         self.assertIn(".agents/docs/04.md, +7 more.", text)
 
-    def test_large_graphs_are_fast(self):
-        docs = [doc(f".agents/docs/{i}.md", *(ref(f"{j}.md", f".agents/docs/{j}.md", path=f".agents/docs/{j}.md")
-                                               for j in range(i + 1, min(i + 30, 3000))))
-                for i in range(3000)]
+    def test_large_graphs_scale(self):
+        def graph(count):
+            return [doc(f".agents/docs/{i}.md", *(ref(f"{j}.md", f".agents/docs/{j}.md", path=f".agents/docs/{j}.md")
+                                                   for j in range(i + 1, min(i + 30, count))))
+                    for i in range(count)]
+
         files = [agents("AGENTS.md", ref(".agents/docs/0.md", ".agents/docs/0.md"))]
-        started = time.monotonic()
-        self.assert_orphans(files, docs, [])
-        self.assertLess(time.monotonic() - started, 10)
+        self.assert_orphans(files, graph(3000), [])
+        assert_scales(self, lambda docs: self.assert_orphans(files, docs, []), graph(375), graph(3000), 8)
 
 
 if __name__ == "__main__":

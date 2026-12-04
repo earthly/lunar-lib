@@ -22,6 +22,26 @@ import scan_markdown  # noqa: E402
 SCRIPT = HERE.parent / "scan_markdown.py"
 
 
+def assert_linear(test, run, make, n, times=8):
+    """Assert that run(make(n * times)) takes under 2 * times as long as run(make(n)), plus 10 ms.
+
+    Times are CPU time, the fastest of interleaved runs, so a slow or busy machine slows both sizes
+    alike; a quadratic scan makes the larger input take about `times` times too long.
+    """
+    def seconds(text):
+        started = time.process_time()
+        run(text)
+        return time.process_time() - started
+
+    small_text, large_text = make(n), make(n * times)
+    small = large = float("inf")
+    for _ in range(3):
+        small = min(small, seconds(small_text))
+        large = min(large, seconds(large_text))
+    if large >= 2 * times * small + 0.01:
+        test.fail(f"{small:.4f}s for n={n}, {large:.4f}s for {times} times that: {ascii(large_text[:40])}")
+
+
 def write(root, path, text):
     full = Path(root) / path
     full.parent.mkdir(parents=True, exist_ok=True)
@@ -170,14 +190,10 @@ class TestReferences(unittest.TestCase):
     def test_prose_after_a_bracketed_label_is_not_a_definition(self):
         self.assertEqual(self.refs("[Note]: The build needs Docker.\n[Tip]: run make\n"), [])
 
-    def test_pathological_link_text_is_fast(self):
+    def test_pathological_link_text_is_linear(self):
         # Unclosed link text: unbounded matching scans to the end of the line from every "[".
-        started = time.monotonic()
-        self.refs("[a" * 100000 + "\n")
-        self.assertLess(time.monotonic() - started, 1.0)
-        started = time.monotonic()
-        scan_markdown.hidden_unicode(("a\u200d" * 50000) + "\n")
-        self.assertLess(time.monotonic() - started, 2.0)
+        assert_linear(self, self.refs, lambda n: "[a" * n + "\n", 12500)
+        assert_linear(self, scan_markdown.hidden_unicode, lambda n: "a\u200d" * n + "\n", 6250)
 
     def test_imports_and_mentions(self):
         write(self.root, "docs/style.md", "style")
@@ -441,15 +457,15 @@ class TestThirdReviewRegressions(unittest.TestCase):
         write(self.root, "AGENTS.md", "# T\n[x](docs/a%00b.md)\n")
         self.assertEqual(scan(self.root, "instructions", ["AGENTS.md"])["count"], 1)
 
-    def test_heading_with_a_long_whitespace_run_is_fast(self):
-        started = time.monotonic()
+    def test_heading_with_a_long_whitespace_run_is_linear(self):
         self.assertEqual(scan_markdown.headings("# a" + " " * 200000 + "b [x]\n"), ["a" + " " * 200000 + "b"])
-        self.assertLess(time.monotonic() - started, 1.0)
+        assert_linear(self, scan_markdown.headings, lambda n: "# a" + " " * n + "b [x]\n", 25000)
 
     def test_repeated_unresolved_tokens_are_resolved_once(self):
-        started = time.monotonic()
-        self.refs(" @a" * 300000 + "\n")
-        self.assertLess(time.monotonic() - started, 3.0)
+        with mock.patch.object(scan_markdown, "resolve", wraps=scan_markdown.resolve) as resolve:
+            self.assertEqual(self.refs(" @a" * 300000 + "\n"), [])
+        self.assertEqual(resolve.call_count, 1)
+        assert_linear(self, self.refs, lambda n: " @a" * n + "\n", 37500)
 
     def test_crlf_reference_definitions(self):
         refs = self.refs("# T\r\n\r\n[a]: docs/missing.md\r\n")
@@ -1925,21 +1941,8 @@ class TestHtmlComments(unittest.TestCase):
         self.assertEqual(self.lines('[](<\\\nv> "<!X")<!-->\n'), [2])
 
     def test_bracket_and_list_scans_grow_linearly(self):
-        def seconds(text):
-            # CPU time, which other processes on the machine don't add to.
-            started = time.process_time()
-            scan_markdown.html_comments(text + "<!--x-->\n")
-            return time.process_time() - started
-
         for make in (lambda n: "![[a](b)" * n, lambda n: "![" * n + "[a](b)" * n, lambda n: "-\n" * (n // 2)):
-            small_text, large_text = make(4000), make(64000)
-            small = large = float("inf")
-            # The fastest of interleaved runs, so what load remains affects both sizes alike.
-            for _ in range(7):
-                small = min(small, seconds(small_text))
-                large = min(large, seconds(large_text))
-            # Sixteen times the input: about sixteen times the time when linear, 256 when quadratic.
-            self.assertLess(large, 32 * small + 0.05)
+            assert_linear(self, scan_markdown.html_comments, lambda n: make(n) + "<!--x-->\n", 4000, times=16)
 
     def test_inline_comments_close_as_cmark_does(self):
         # The "-->" closes only a run of 2, 5, 8, ... dashes after "<!--"; <!--> and <!---> are whole.
@@ -1992,38 +1995,38 @@ class TestHtmlComments(unittest.TestCase):
         result = scan_markdown.html_comments("".join(f"<!-- {i} -->\n" for i in range(8)))
         self.assertEqual(result, {"count": 8, "line_numbers": [1, 2, 3, 4, 5]})
 
-    def test_many_comments_are_fast(self):
-        started = time.monotonic()
-        scan_markdown.html_comments("a " + "<!---->" * 200000 + "<!--" * 200000 + "\n")
-        scan_markdown.html_comments("a <!-- b\n" * 50000 + "-->\n")
-        for text in ("a <!--" + "--->" * 100000, "a " + "<!-- ---> " * 100000, "a <?" + "??>" * 100000,
-                     "a " + "<![CDATA[]]]>" * 100000, "a <!--" + "-" * 300000 + ">", "a " + "<?" * 20000,
-                     "a " + "<![CDATA[" * 20000, "a " + "<![cdata[" * 20000):
-            scan_markdown.html_comments(text + " <!-- c -->\n")
-        self.assertLess(time.monotonic() - started, 2.0)
+    def test_many_comments_are_linear(self):
+        for make, n in ((lambda n: "a " + "<!---->" * n + "<!--" * n + "\n", 25000),
+                        (lambda n: "a <!-- b\n" * n + "-->\n", 6250),
+                        (lambda n: "a <!--" + "--->" * n, 12500), (lambda n: "a " + "<!-- ---> " * n, 12500),
+                        (lambda n: "a <?" + "??>" * n, 12500), (lambda n: "a " + "<![CDATA[]]]>" * n, 12500),
+                        (lambda n: "a <!--" + "-" * n + ">", 37500), (lambda n: "a " + "<?" * n, 2500),
+                        (lambda n: "a " + "<![CDATA[" * n, 2500), (lambda n: "a " + "<![cdata[" * n, 2500)):
+            assert_linear(self, scan_markdown.html_comments, lambda n: make(n) + " <!-- c -->\n", n)
 
-    def test_runs_of_reference_definitions_are_fast(self):
-        started = time.monotonic()
-        for text in ('[a]: u "t"\n' * 200000, '[a]: u "<!-->\\"\n' * 100000,
-                     "[a]: u (x\\)\n[b]: v \"y\\\"\n[c]: w 'z\\'\n" * 50000):
-            scan_markdown.html_comments(text + " <!-- c -->\n")
-        self.assertLess(time.monotonic() - started, 3.0)
+    def test_runs_of_reference_definitions_are_linear(self):
+        for make, n in ((lambda n: '[a]: u "t"\n' * n, 12500), (lambda n: '[a]: u "<!-->\\"\n' * n, 6250),
+                        (lambda n: "[a]: u (x\\)\n[b]: v \"y\\\"\n[c]: w 'z\\'\n" * n, 3125)):
+            assert_linear(self, scan_markdown.html_comments, lambda n: make(n) + " <!-- c -->\n", n)
 
-    def test_deep_nesting_is_fast(self):
-        started = time.monotonic()
-        for text in ("> " * 20000 + "x <!--y-->", "- " * 20000 + "x <!--y-->", "1. " * 15000 + "x <!--y-->",
-                     "- " * 5000 + "x\n" + "lazy <!--y-->\n" * 20000, "> - " * 10000 + "x\n" + "lazy\n" * 20000,
-                     "- " * 20000 + "x -\n", "-\n" * 20000):
-            scan_markdown.html_comments(text + "\n")
-        self.assertLess(time.monotonic() - started, 3.0)
+    def test_deep_nesting_is_linear(self):
+        for make, n in ((lambda n: "> " * n + "x <!--y-->", 10000), (lambda n: "- " * n + "x <!--y-->", 10000),
+                        (lambda n: "1. " * n + "x <!--y-->", 10000),
+                        (lambda n: "- " * (n // 4) + "x\n" + "lazy <!--y-->\n" * n, 2500),
+                        (lambda n: "> - " * (n // 2) + "x\n" + "lazy\n" * n, 10000),
+                        (lambda n: "- " * n + "x -\n", 10000), (lambda n: "-\n" * n, 2500),
+                        # Indentation that every one of the items reads.
+                        (lambda n: "- " * n + "x\n" + " " * (2 * n) + "y", 1250),
+                        (lambda n: "- " * n + "x\n" + " " * (2 * n) + "\n" + "\t" * n + "y", 1250)):
+            assert_linear(self, scan_markdown.html_comments, lambda n: make(n) + "\n", n)
 
-    def test_backticks_and_link_tails_are_fast(self):
-        started = time.monotonic()
-        for text in ("`` " + "` " * 100000, "](" * 100000, "[a](` " * 50000, '](x "' * 50000, "<a`b@c " * 50000,
-                     "[" * 50000 + "[a](b)" * 50000, "[[a](b)](`x) " * 30000,
-                     "".join("`" * k + " " for k in range(1, 500))):
-            scan_markdown.html_comments(text + "<!--x-->\n")
-        self.assertLess(time.monotonic() - started, 3.0)
+    def test_backticks_and_link_tails_are_linear(self):
+        for make, n in ((lambda n: "`` " + "` " * n, 12500), (lambda n: "](" * n, 12500),
+                        (lambda n: "[a](` " * n, 6250), (lambda n: '](x "' * n, 6250), (lambda n: "<a`b@c " * n, 6250),
+                        (lambda n: "[" * n + "[a](b)" * n, 6250), (lambda n: "[[a](b)](`x) " * n, 3750),
+                        # Backtick runs of every length up to about the square root of 2n: n characters.
+                        (lambda n: "".join("`" * k + " " for k in range(1, int((2 * n) ** 0.5))), 15625)):
+            assert_linear(self, scan_markdown.html_comments, lambda n: make(n) + "<!--x-->\n", n)
 
     def test_recorded_for_instruction_files_and_agent_docs(self):
         with tempfile.TemporaryDirectory() as root:
