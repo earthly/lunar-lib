@@ -10,7 +10,7 @@ landing_page:
   display_name: "Claude Guardrails"
   long_description: |
     Enforces Claude-specific standards: CI safety flags, structured output,
-    and CLAUDE.md symlink compatibility alongside AGENTS.md.
+    and keeping CLAUDE.md out of the component so agent instructions live in AGENTS.md.
   category: "devex-build-and-ci"
   icon: "assets/claude.svg"
   status: "experimental"
@@ -18,7 +18,6 @@ landing_page:
     - slug: "claude"
       type: "collector"
       reason: "Provides Claude CI command data and CLAUDE.md instruction file detection"
-  related: []
 
 policies:
   - name: cli-safe-flags
@@ -37,13 +36,36 @@ policies:
     mainPython: cli_structured_output.py
     keywords: ["claude", "json output", "structured output", "ci automation"]
 
-  - name: symlinked-aliases
+  - name: claude-md
     description: |
-      Verifies that CLAUDE.md exists as a symlink to AGENTS.md. Claude Code does not
-      support the AGENTS.md filename natively, so a symlink is required for compatibility.
-      Reads from ai.native.claude.instruction_file to check symlink status.
-    mainPython: symlinked_aliases.py
-    keywords: ["claude.md", "symlink", "agents.md", "compatibility"]
+      Keeps agent instructions in AGENTS.md by forbidding CLAUDE.md files. Every committed
+      CLAUDE.md and CLAUDE.local.md fails, in any directory (.claude/ and its subfolders
+      included) and with its name in any letter case, whatever it holds: a symlink, an
+      @AGENTS.md import, an empty file or a dangling link. Matching CLAUDE.md,
+      CLAUDE.local.md and .claude/ in any letter case, first find each symlink that points
+      to or into a CLAUDE.md or CLAUDE.local.md in this component (the folder the paths in
+      the message are relative to), directly, through other symlinks, or through a folder
+      symlink in the path it points to. Look anywhere in the repository, since a link from
+      outside this component would break too. Replace each symlink found that leads to a
+      file with a copy of that file, and each one that leads to a folder with a relative
+      symlink straight to that folder (delete the old link first); only then delete the
+      rest, which lead to nothing. Then delete each CLAUDE.md or CLAUDE.local.md that is a
+      symlink to an AGENTS.md in its folder or a folder above it in this component (for a
+      file in .claude/ or a subfolder of it, the folder holding .claude/ instead; an
+      AGENTS.md inside .claude/ doesn't count), and replace each other one that is a
+      symlink with a copy of the file it leads to, or delete it if it doesn't lead to a
+      file. Finally, move each file's instructions that the AGENTS.md the message names
+      lacks into that AGENTS.md, and delete the file (instead of this last step, a file in
+      a .claude/ subfolder can stay a Claude Code rule under another name).
+      Only files in the component are seen: a CLAUDE.md above it, or an untracked,
+      gitignored CLAUDE.local.md, is not.
+      Pending while collection runs; if the claude collector still hasn't reported after it,
+      the check fails, since it must confirm there is no CLAUDE.md. A claude collector at
+      v1.27.0 or earlier reports only files named exactly CLAUDE.md, so the check fails on
+      those and asks to upgrade the collector to see CLAUDE.local.md files and names in any
+      letter case (such as claude.md).
+    mainPython: claude_md.py
+    keywords: ["claude.md", "agents.md", "single source of truth", "instruction drift"]
 
 inputs:
   dangerous_flags:
@@ -53,15 +75,18 @@ inputs:
 example_component_json: |
   {
     "ai": {
+      "instructions": {
+        "root": { "exists": true, "filename": "AGENTS.md", "lines": 85, "bytes": 3200 },
+        "all": [
+          { "path": "AGENTS.md", "dir": ".", "filename": "AGENTS.md", "lines": 85, "bytes": 3200 }
+        ]
+      },
       "native": {
         "claude": {
-          "instruction_file": {
-            "exists": true,
-            "path": "CLAUDE.md",
-            "lines": 85,
-            "bytes": 3200,
-            "is_symlink": true,
-            "symlink_target": "AGENTS.md"
+          "instruction_files": {
+            "file_count": 0,
+            "local_file_count": 0,
+            "source": { "tool": "find", "integration": "code" }
           },
           "cicd": {
             "cmds": [
