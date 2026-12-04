@@ -58,6 +58,7 @@ catalogers:
       of and catalogs each group's projects, including subgroups, as components.
       - Requires no list of groups: inviting the service account to a group onboards it
       - Or name the groups with include_groups, for a token that cannot list groups
+      - Or set discovery to "projects" when the account's access comes through an invited group
       - Keeps groups and whole subgroup trees out with exclude_groups
       - Maps GitLab project topics to Lunar tags with a configurable prefix
       - Supports filtering by visibility (public, internal, private)
@@ -94,8 +95,20 @@ inputs:
       "acme,globex/platform". Only these are cataloged and the instance-wide
       group listing is skipped, so the token needs access only to them.
       Subgroups are always included. Empty (the default) discovers groups
-      automatically.
+      automatically. An entry that 404s fails the run, unless it carries
+      GitLab's <path>-deletion_scheduled-<id> rename and the group is gone or
+      still scheduled for deletion; then it is skipped with a warning.
     default: ""
+
+  discovery:
+    description: |
+      How projects are found when include_groups is empty. "groups" (the
+      default) catalogs every project in each top-level group where the
+      token's account is a direct maintainer or owner. "projects" catalogs
+      exactly the projects the account can maintain, however it got that
+      role: a direct membership, a subgroup, an invited group or a project
+      share. Ignored when include_groups is set.
+    default: "groups"
 
   exclude_groups:
     description: |
