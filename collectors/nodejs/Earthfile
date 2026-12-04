@@ -1,11 +1,32 @@
 VERSION 0.8
 
-# npm-packed-entrypoints.sh packs with npm and reads the archive with Node.js and
-# tar, so its tests run on +image, which has all three. Wired into the root +test target.
+# The *-packed-entrypoints.sh tests pack with the real package managers and read the
+# archives with Node.js and tar, so they run on +image, which has Node.js, npm and tar.
+# pnpm and Yarn are installed here only, not in the published image. Wired into the
+# root +test target.
 test:
     FROM --pass-args +image
     WORKDIR /workspace
-    COPY npm-packed-entrypoints.sh inspect-packed-entrypoints.mjs .
+    ARG PNPM9_VERSION=9.15.9
+    ARG PNPM10_VERSION=10.34.9
+    ARG YARN1_VERSION=1.22.22
+    ARG YARN4_VERSION=4.19.0
+    ARG TARGETARCH
+    # The standalone pnpm comes from its platform package: npm 12 doesn't run the
+    # @pnpm/exe install script that would put the binary in place.
+    RUN PNPM_ARCH=$(echo "${TARGETARCH}" | sed 's/amd64/x64/') && \
+        npm install --global --silent --prefix /opt/pnpm9 "pnpm@${PNPM9_VERSION}" && \
+        npm install --global --silent --prefix /opt/pnpm10 "pnpm@${PNPM10_VERSION}" && \
+        npm install --global --silent --prefix /opt/pnpm-exe "@pnpm/linux-${PNPM_ARCH}@${PNPM10_VERSION}" && \
+        npm install --global --silent --prefix /opt/yarn1 "yarn@${YARN1_VERSION}" && \
+        npm install --global --silent --prefix /opt/yarn4 "@yarnpkg/cli-dist@${YARN4_VERSION}"
+    ENV PNPM9=/opt/pnpm9/bin/pnpm
+    ENV PNPM10=/opt/pnpm10/bin/pnpm
+    ENV PNPM_EXE=/opt/pnpm-exe/bin/pnpm
+    ENV YARN1=/opt/yarn1/bin/yarn
+    ENV YARN4=/opt/yarn4/bin/yarn
+    RUN "$PNPM9" --version && "$PNPM10" --version && "$PNPM_EXE" --version && "$YARN1" --version && "$YARN4" --version
+    COPY packed-entrypoints.sh npm-packed-entrypoints.sh pnpm-packed-entrypoints.sh yarn-packed-entrypoints.sh inspect-packed-entrypoints.mjs .
     COPY --dir test .
     RUN cd test && python3 -m unittest discover -v
 

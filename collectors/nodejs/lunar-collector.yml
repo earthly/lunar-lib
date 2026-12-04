@@ -105,8 +105,9 @@ collectors:
 
   - name: npm-packed-entrypoints
     description: |
-      Inspects the archive a CI `npm pack` just wrote and compares the files it
-      holds with what its own package.json promises in main, bin and exports.
+      Inspects each archive a CI `npm pack` just wrote, one per workspace with
+      --workspaces, and compares the files it holds with what its own package.json
+      promises in main, bin and exports.
       Records what it checked, each promised file that is missing, and the
       entries it can't evaluate yet.
     mainBash: npm-packed-entrypoints.sh
@@ -120,9 +121,9 @@ collectors:
 
   - name: pnpm-packed-entrypoints
     description: |
-      Inspects the archive a CI `pnpm pack` just wrote and compares the files it
-      holds with what the packed package.json promises in main, bin and exports,
-      after pnpm applies publishConfig. Records what it checked, each promised
+      Inspects each archive a CI `pnpm pack` just wrote, one per package with -r
+      or --filter, and compares the files it holds with what the packed
+      package.json promises in main, bin and exports, after pnpm applies publishConfig. Records what it checked, each promised
       file that is missing, and the entries it can't evaluate yet.
     mainBash: pnpm-packed-entrypoints.sh
     hook:

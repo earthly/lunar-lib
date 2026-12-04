@@ -93,7 +93,7 @@ class HookTest(unittest.TestCase):
     def tearDown(self):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
-    def hook(self, command=("npm", "pack"), destination="out", path=None, bin_dir=NPM_DIR, ci=CI_CONTEXT):
+    def hook(self, command=("npm", "pack"), destination="out", path=None, bin_dir=NPM_DIR, ci=CI_CONTEXT, script=SCRIPT, cwd=None):
         """Run the hook for `command` and return the records it collected."""
         env = {k: v for k, v in os.environ.items() if not k.startswith(("LUNAR_CI_", "LUNAR_VAR_"))}
         env["PATH"] = self.bin + os.pathsep + (env["PATH"] if path is None else path)
@@ -102,8 +102,8 @@ class HookTest(unittest.TestCase):
         env["LUNAR_CI_COMMAND_BIN_DIR"] = bin_dir
         env.update(ci)
         if destination is not None:
-            env["LUNAR_VAR_NPM_PACK_DESTINATION"] = destination
-        proc = subprocess.run([BASH, SCRIPT], cwd=self.work, env=env, capture_output=True, text=True)
+            env["LUNAR_VAR_PACK_DESTINATION"] = destination
+        proc = subprocess.run([BASH, script], cwd=cwd or self.work, env=env, capture_output=True, text=True)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         if not os.path.exists(self.capture):
             return []
@@ -185,6 +185,27 @@ class RealNpmPackTest(HookTest):
             record["missing_targets"],
             [{"field": "main", "target": "./dist/index.cjs"}, {"field": "bin", "key": "acme-ui", "target": "./dist/cli.cjs"}],
         )
+
+
+class RealNpmWorkspacePackTest(HookTest):
+    def test_every_workspace_archive_is_checked_and_the_broken_one_is_named(self):
+        icons = dict(BUTTON, name="@acme/icons", files=["dist/button.cjs"])
+        tree = {"package.json": json.dumps({"name": "root", "private": True, "workspaces": ["packages/*"]})}
+        for directory, manifest in [("packages/ui", BUTTON), ("packages/icons", icons)]:
+            tree[f"{directory}/package.json"] = json.dumps(manifest)
+            tree.update({f"{directory}/{path}": content for path, content in BUTTON_FILES.items()})
+        write_tree(self.work, tree)
+        os.makedirs(self.out)
+        command = ("npm", "pack", "--workspaces", "--pack-destination", "out")
+        subprocess.run(command, cwd=self.work, check=True, capture_output=True)
+        self.assertEqual(sorted(os.listdir(self.out)), ["acme-icons-1.0.0.tgz", "acme-ui-1.0.0.tgz"])
+        records = {r["name"]: r for r in self.hook(command)}
+        self.assertEqual(sorted(records), ["@acme/icons", "@acme/ui"])
+        self.assertEqual(records["@acme/ui"]["missing_targets"], [])
+        self.assertEqual(records["@acme/icons"]["missing_targets"], [MISSING_IMPORT])
+        for name, record in records.items():
+            self.assertEqual(record["archive"], name[1:].replace("/", "-") + "-1.0.0.tgz")
+            self.assertEqual(({k: record[k] for k in RUN}, record["source"]), (RUN, SOURCE))
 
 
 class ManifestShapeTest(HookTest):
@@ -314,9 +335,6 @@ class CommandTest(HookTest):
             ("npm", "pack", "@acme/ui"),
             ("npm", "pack", "./vendor/pkg-1.0.0.tgz"),
             ("npm", "pack", "./a", "./b"),
-            ("npm", "pack", "--workspaces"),
-            ("npm", "pack", "-w", "packages/ui"),
-            ("npm", "pack", "--workspace=packages/ui"),
             ("npm", "install"),
             ("npm", "run", "pack"),
             ("npm", "--prefix", "pack", "install"),
@@ -344,6 +362,17 @@ class CommandTest(HookTest):
             with self.subTest(command=command):
                 (record,) = self.hook(command)
                 self.assertEqual(record["name"], "flagged")
+
+    def test_workspace_packs_record_every_archive(self):
+        tar_pack(self.out, {"name": "icons", "version": "1.0.0"}, name="icons-1.0.0.tgz")
+        for command in [
+            ("npm", "pack", "--workspaces"),
+            ("npm", "pack", "-ws", "--include-workspace-root"),
+            ("npm", "pack", "-w", "packages/ui", "-w", "packages/icons"),
+            ("npm", "pack", "--workspace=packages/ui", "--pack-destination", "out"),
+        ]:
+            with self.subTest(command=command):
+                self.assertEqual(sorted(r["name"] for r in self.hook(command)), ["icons", "pkg"])
 
     def test_absolute_destination(self):
         (record,) = self.hook(destination=self.out)

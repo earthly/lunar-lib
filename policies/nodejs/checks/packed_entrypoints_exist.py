@@ -4,8 +4,9 @@ from lunar_policy import Check, variable_or_default
 RECORDS = ".lang.nodejs.packed_packages"
 NO_EVIDENCE = (
     "No packed npm package was inspected in CI for this Node.js project, so its entry points can't be "
-    "checked. Run `npm pack` in CI on runners with the Lunar CI/CD Tracer, and enable the nodejs "
-    "collector's npm-packed-entrypoints sub-collector by setting npm_pack_destination."
+    "checked. Run `npm pack`, `pnpm pack` or `yarn pack` in CI on runners with the Lunar CI/CD Tracer, "
+    "include the nodejs collector's packed-entrypoints sub-collector for that package manager, and set "
+    "its pack_destination input."
 )
 FIX = "Check the build output and the package's `files` list."
 
