@@ -107,8 +107,9 @@ class MaxSeverityRecordsTest(unittest.TestCase):
 
     def test_bundled_advisory_needs_a_record_for_every_cve(self):
         bundle = dict(FIXABLE, cve="ALAS2023-2023-377", aliases=["CVE-2023-38545", "CVE-2023-38546"])
-        c = run(max_severity, node(sca(bundle), [record("CVE-2023-38546")]), LUNAR_VAR_ignore_unfixable="true")
-        self.assertEqual(resolved_status(c), CheckStatus.FAIL)
+        for cve in bundle["aliases"]:
+            c = run(max_severity, node(sca(bundle), [record(cve)]), LUNAR_VAR_ignore_unfixable="true")
+            self.assertEqual(resolved_status(c), CheckStatus.FAIL, cve)
         c = run(max_severity, node(sca(bundle), [record("CVE-2023-38545"), record("CVE-2023-38546")]),
                 LUNAR_VAR_ignore_unfixable="true")
         self.assertEqual(resolved_status(c), CheckStatus.SKIPPED)

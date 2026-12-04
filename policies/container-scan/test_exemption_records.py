@@ -180,10 +180,12 @@ class BundledAdvisoryTest(unittest.TestCase):
                    LUNAR_VAR_exempt_findings=exempt)
 
     def test_a_record_for_one_bundled_cve_exempts_nothing(self):
-        c = self.gate([record("CVE-2023-38546")])
-        self.assertEqual(resolved_status(c), CheckStatus.FAIL)
-        self.assertIn("ALAS2023-2023-377", failure_message(c))
-        self.assertNotIn("exempted", failure_message(c))
+        # Each alias alone, so an any-alias slip can't hide behind which one is listed first.
+        for cve in self.CURL["aliases"]:
+            c = self.gate([record(cve)])
+            self.assertEqual(resolved_status(c), CheckStatus.FAIL, cve)
+            self.assertIn("ALAS2023-2023-377", failure_message(c))
+            self.assertNotIn("exempted", failure_message(c))
 
     def test_records_for_every_bundled_cve_exempt_it(self):
         c = self.gate([record("CVE-2023-38545"), record("CVE-2023-38546")])
@@ -193,9 +195,10 @@ class BundledAdvisoryTest(unittest.TestCase):
         self.assertEqual(resolved_status(self.gate([record("ALAS2023-2023-377")])), CheckStatus.SKIPPED)
 
     def test_an_exempt_findings_entry_for_one_bundled_cve_exempts_nothing(self):
-        c = self.gate(exempt="CVE-2023-38546 curl-minimal@7.88.1-1.amzn2023.0.1")
-        self.assertEqual(resolved_status(c), CheckStatus.FAIL)
-        self.assertIn("ALAS2023-2023-377", failure_message(c))
+        for cve in self.CURL["aliases"]:
+            c = self.gate(exempt=f"{cve} curl-minimal@7.88.1-1.amzn2023.0.1")
+            self.assertEqual(resolved_status(c), CheckStatus.FAIL, cve)
+            self.assertIn("ALAS2023-2023-377", failure_message(c))
 
     def test_exempt_findings_entries_for_every_bundled_cve_exempt_it(self):
         c = self.gate(exempt="CVE-2023-38545 curl-minimal@7.88.1-1.amzn2023.0.1\n"
