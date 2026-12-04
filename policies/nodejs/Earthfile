@@ -13,3 +13,4 @@ test:
     RUN python test/test_engines_pinned.py
     RUN python test/test_min_node_version.py
     RUN python test/test_version_minimum.py
+    RUN python test/test_packed_entrypoints_exist.py
