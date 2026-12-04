@@ -387,6 +387,26 @@ class MultiImageTest(Base):
         self.assertEqual(scan["findings"][0]["image"], self.MAIN_IMAGE)
         self.assertEqual(scan["findings"][0]["cve"], "CVE-2026-0001")
 
+
+    def test_records_the_other_ids_of_an_advisory_as_aliases(self):
+        # grype keys a GitHub advisory by its GHSA id and lists the CVE as related,
+        # so an exemption written against the CVE can still match it.
+        results = json.loads(self.GRYPE_RESULTS)
+        results["matches"] = [
+            {"vulnerability": {"id": "GHSA-xm6h-2993-3ch9", "severity": "High",
+                               "fix": {"state": "fixed", "versions": ["8.0.0"]}},
+             "relatedVulnerabilities": [{"id": "CVE-2026-140230"}, {"id": "GHSA-xm6h-2993-3ch9"}],
+             "artifact": {"name": "tar", "version": "7.5.22", "type": "npm"}},
+            results["matches"][0],
+        ]
+        self.fixture("grype-results.json", json.dumps(results))
+        result, log = self.run_script(dict(self.CRON_ENV))
+        self.assertEqual(result.returncode, 0, msg=result.stderr)
+        tar, curl = self.collected(log, ".container_scan")["findings"]
+        self.assertEqual(tar["cve"], "GHSA-xm6h-2993-3ch9")
+        self.assertEqual(tar["aliases"], ["CVE-2026-140230"])
+        self.assertNotIn("aliases", curl)
+
     def test_one_failing_image_is_recorded_and_the_rest_still_scan(self):
         self.fixture("main.json", self.MULTI_JSON)
         self.failing_scanner(self.IMAGES[1])

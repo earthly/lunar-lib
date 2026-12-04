@@ -35,7 +35,7 @@ This policy reads from the following Component JSON paths:
 | `.container_scan.summary.has_low` | boolean | Container scanner collector (preferred) |
 | `.containers.native.docker.cicd.cmds[]` | array | `docker` collector, plus any CI step that records a pushed image — the pushed refs decide whether `max-severity` / `max-total` apply |
 | `.container_scan.findings[]` | array | Container scanner collector — names the offending packages/CVEs in the `max-severity` failure message and drives `ignore_unfixable` and `exempt_findings` (`cve`, `severity`, `package`, `version`, `fix_version`, `fixable`, `image`) |
-| `.compliance.vulnerability_exemptions.records[]` | array | Optional: `vulnerability-exemptions` collector — exemption records for findings with no fix (`cve`, `component`, `until`) |
+| `.compliance.vulnerability_exemptions.records[]` | array | Optional: `vulnerability-exemptions` collector — approved exemption records (`cve`, `component`, `until`) |
 
 **Note:** If collectors don't yet write vulnerability counts, the `max-severity` and `max-total` checks will fail. Use `include: [executed]` to only verify the scanner ran until collectors are enhanced.
 
@@ -101,7 +101,7 @@ A scanner marks a finding fixable when the library has a fixed release, even if
 you can't take it yet. The usual case is a library bundled inside a third-party
 tool: the library has the fix, but the tool hasn't shipped it. List those in
 `exempt_findings`, one `<id> <package>@<version>` per line, optionally limited
-to some images:
+to some images. The id matches the finding's id or any of its `aliases`:
 
 ```yaml
     with:
@@ -145,11 +145,16 @@ collector from a register kept in one compliance repository. `max-severity` and
 `unfixable-reviewed` honor them alongside `exempt_findings`, so a new or expired
 exemption needs no config change. A record applies to a finding when all of these hold:
 
-- the finding's `cve` matches the record's `cve` (case-insensitive);
+- the record's `cve` is the finding's id or one of its `aliases`
+  (case-insensitive), so a CVE entry also covers grype's GHSA copy of it;
 - the record's `component` is the component being checked;
-- today is not past `until`;
-- the finding has no fix. Once a fix ships, the record stops applying and
-  `max-severity` takes over; `exempt_findings` covers a fix you can't take yet.
+- today is not past `until`.
+
+A record applies whether or not a fix exists: it is an approved risk
+acceptance, bounded by `until`. Under `ignore_unfixable` the check reads the
+records only when a finding with a fix would fail, and waits for collection to
+finish before failing it.
+Unlike `exempt_findings`, a record covers every image of the component.
 
 ## Examples
 

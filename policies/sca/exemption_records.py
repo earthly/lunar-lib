@@ -2,9 +2,10 @@
 
 The `vulnerability-exemptions` collector copies them from a register kept in
 one compliance repository. A record covers a finding while all of these hold:
-the finding's `cve` matches (ignoring case), the record names the component
-being checked, today (UTC) is not past `until`, and the finding has no fix.
-Once a fix ships the record stops applying, so `max-severity` takes over.
+the record's `cve` is the finding's id or one of its aliases (ignoring case),
+the record names the component being checked, and today (UTC) is not past
+`until`. A record is an approved risk acceptance, so it covers a finding
+whether or not a fix exists; the register's `until` is what bounds it.
 """
 
 import datetime
@@ -65,11 +66,23 @@ def load_records(check, component=None, today=None):
     return records
 
 
-def find_record(records, cve, fixable):
-    """Return the record covering a finding, or None. A fixable finding never is."""
-    if fixable or not cve:
-        return None
+def finding_ids(finding):
+    """A finding's id followed by its aliases, each once.
+
+    Scanners key one advisory differently (trivy reports `CVE-…`, grype often
+    `GHSA-…`), so collectors record the other ids as `aliases`.
+    """
+    ids = []
+    for vuln_id in [finding.get("id")] + list(finding.get("aliases") or []):
+        if isinstance(vuln_id, str) and vuln_id.strip() and vuln_id not in ids:
+            ids.append(vuln_id.strip())
+    return ids
+
+
+def find_record(records, ids):
+    """Return the record covering a finding known by any of `ids`, or None."""
+    wanted = {i.upper() for i in ids if i}
     for record in records:
-        if record.cve.upper() == cve.upper():
+        if record.cve.upper() in wanted:
             return record
     return None

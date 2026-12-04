@@ -292,6 +292,10 @@ for IMAGE_REF in "${IMAGE_REFS[@]}"; do
   # .sca normalization; adds image + os).
   jq -c --arg image "$IMAGE_REF" '
     def vulns: [.Results[]?.Vulnerabilities[]?];
+    # Other ids for the same advisory (trivy reports the CVE and lists the GHSA here),
+    # so an exemption written against either id matches. Absent when none.
+    def aliases: ([.VendorIDs[]? | strings] - [.VulnerabilityID] | unique)
+      | if length > 0 then {aliases: .} else {} end;
     # Registry digest of what was scanned — the recorded ref is usually a
     # floating tag. repoDigests only: manifestDigest is the platform manifest,
     # not the index digest a registry promotes. Unresolvable stays absent.
@@ -320,7 +324,7 @@ for IMAGE_REF in "${IMAGE_REFS[@]}"; do
         fix_version: (.FixedVersion // null),
         fixable:     (.FixedVersion != null and .FixedVersion != ""),
         image:       $image
-      }],
+      } + aliases],
       summary: {
         has_critical: ([vulns[] | select(.Severity == "CRITICAL")] | length > 0),
         has_high:     ([vulns[] | select(.Severity == "HIGH")]     | length > 0),

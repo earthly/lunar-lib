@@ -18,7 +18,7 @@ from lunar_policy import CheckStatus, Node  # noqa: E402
 
 import max_severity  # noqa: E402
 import unfixable_reviewed  # noqa: E402
-from exemption_records import find_record, load_records  # noqa: E402
+from exemption_records import find_record, finding_ids, load_records  # noqa: E402
 from test_max_severity import failure_message, lunar_env, resolved_status  # noqa: E402
 
 COMPONENT = "github.com/acme/api"
@@ -96,11 +96,19 @@ class LoadRecordsTest(unittest.TestCase):
     def test_no_component_id_applies_nothing(self):
         self.assertEqual(self.load([record("CVE-1")], component=""), [])
 
-    def test_find_record_ignores_case_and_never_covers_a_fix(self):
+    def test_find_record_ignores_case_and_matches_any_id(self):
         records = self.load([record("cve-2026-10536")])
-        self.assertIsNotNone(find_record(records, "CVE-2026-10536", fixable=False))
-        self.assertIsNone(find_record(records, "CVE-2026-10536", fixable=True))
-        self.assertIsNone(find_record(records, None, fixable=False))
+        self.assertIsNotNone(find_record(records, ["CVE-2026-10536"]))
+        self.assertIsNotNone(find_record(records, ["GHSA-xxxx-yyyy-zzzz", "CVE-2026-10536"]))
+        self.assertIsNone(find_record(records, ["GHSA-xxxx-yyyy-zzzz"]))
+        self.assertIsNone(find_record(records, []))
+
+    def test_finding_ids_lists_the_id_then_aliases_once(self):
+        self.assertEqual(
+            finding_ids({"id": "GHSA-1", "aliases": ["CVE-1", "GHSA-1", "", None]}),
+            ["GHSA-1", "CVE-1"],
+        )
+        self.assertEqual(finding_ids({"id": None}), [])
 
 
 class MaxSeverityRecordsTest(unittest.TestCase):
@@ -119,11 +127,12 @@ class MaxSeverityRecordsTest(unittest.TestCase):
         self.assertEqual(resolved_status(c), CheckStatus.SKIPPED)
         self.assertIn("all exempted by exemption records", skip_reason(c))
 
-    def test_record_never_covers_a_fixable_finding(self):
+    def test_record_covers_a_fixable_finding(self):
+        # A register entry is a risk acceptance, so it holds for a fix that
+        # can't be taken yet, too.
         c = run(max_severity, node(scan(OPENSSL), [record("CVE-2026-11111")]),
                 LUNAR_VAR_min_severity="critical")
-        self.assertEqual(resolved_status(c), CheckStatus.FAIL)
-        self.assertNotIn("exempted", failure_message(c))
+        self.assertEqual(resolved_status(c), CheckStatus.SKIPPED)
 
     def test_expired_or_other_component_record_does_not_apply(self):
         for rec in (record("CVE-2026-10536", until="2026-01-01"),
@@ -137,12 +146,66 @@ class MaxSeverityRecordsTest(unittest.TestCase):
                 LUNAR_VAR_exempt_findings="CVE-2026-11111 libssl3@3.5.7-r0")
         self.assertIn("2 exempted by exempt_findings and exemption records", failure_message(c))
 
-
-    def test_ignore_unfixable_fails_without_waiting_for_records(self):
-        # Records can't change this verdict, so a fixable finding fails mid-CI.
+    def test_ignore_unfixable_waits_for_records_before_failing(self):
         c = run(max_severity, node(scan(OPENSSL), finished=False),
                 LUNAR_VAR_min_severity="critical", LUNAR_VAR_ignore_unfixable="true")
+        self.assertEqual(c.status, CheckStatus.PENDING)
+        c = run(max_severity, node(scan(OPENSSL), finished=True),
+                LUNAR_VAR_min_severity="critical", LUNAR_VAR_ignore_unfixable="true")
         self.assertEqual(c.status, CheckStatus.FAIL)
+
+    def test_ignore_unfixable_does_not_wait_when_nothing_could_fail(self):
+        # A finding with no fix never fails under ignore_unfixable, so nothing
+        # needs a record and the check passes mid-CI.
+        c = run(max_severity, node(scan(CURL), finished=False),
+                LUNAR_VAR_min_severity="critical", LUNAR_VAR_ignore_unfixable="true")
+        self.assertEqual(c.status, CheckStatus.PASS)
+
+    def test_exempt_findings_cover_without_waiting_for_records(self):
+        c = run(max_severity, node(scan(OPENSSL), finished=False),
+                LUNAR_VAR_min_severity="critical", LUNAR_VAR_ignore_unfixable="true",
+                LUNAR_VAR_exempt_findings="CVE-2026-11111 libssl3@3.5.7-r0")
+        self.assertEqual(c.status, CheckStatus.PASS)  # a skip reads as PASS on .status
+        self.assertIn("exempt_findings", skip_reason(c))
+
+
+class TarRegisterEntryTest(unittest.TestCase):
+    """A bundled library whose fix the tool can't take: trivy reports the CVE,
+    grype the GHSA with the CVE as an alias, in three images. One register entry
+    per CVE exempts every copy, with the gate's real inputs."""
+
+    def tar(self, cve, ghsa, image, fix="8.0.0"):
+        base = {"severity": "high", "package": "tar", "version": "7.5.22", "ecosystem": "node-pkg",
+                "fix_version": fix, "fixable": True, "image": image}
+        return [dict(base, cve=cve, aliases=[ghsa]), dict(base, ecosystem="npm", cve=ghsa, aliases=[cve])]
+
+    def findings(self):
+        out = []
+        for image in ("earthly/lunar-lib:html-abc", "earthly/lunar-lib:license-origins-abc"):
+            out += self.tar("CVE-2026-140230", "GHSA-xm6h-2993-3ch9", image)
+            out += self.tar("CVE-2026-140242", "GHSA-ph3c-p786-j4rp", image, fix="7.5.24")
+        return out
+
+    def gate(self, records):
+        return run(max_severity, node(scan(*self.findings()), records),
+                   LUNAR_VAR_min_severity="high", LUNAR_VAR_ignore_unfixable="true")
+
+    def test_fails_without_an_entry(self):
+        self.assertEqual(resolved_status(self.gate([])), CheckStatus.FAIL)
+
+    def test_one_entry_per_cve_exempts_both_scanners_in_every_image(self):
+        c = self.gate([record("CVE-2026-140230"), record("CVE-2026-140242")])
+        self.assertEqual(resolved_status(c), CheckStatus.SKIPPED)
+        self.assertIn("all exempted by exemption records", skip_reason(c))
+
+    def test_entry_exempts_only_its_own_cve(self):
+        c = self.gate([record("CVE-2026-140230")])
+        self.assertEqual(resolved_status(c), CheckStatus.FAIL)
+        message = failure_message(c)
+        self.assertIn("CVE-2026-140242", message)
+        self.assertIn("GHSA-ph3c-p786-j4rp", message)
+        self.assertNotIn("CVE-2026-140230 (fix", message)
+        self.assertNotIn("GHSA-xm6h-2993-3ch9 (fix", message)
 
     def test_waits_for_records_while_workflows_run(self):
         c = run(max_severity, node(scan(OPENSSL), finished=False), LUNAR_VAR_min_severity="critical")

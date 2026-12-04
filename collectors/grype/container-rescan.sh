@@ -314,6 +314,10 @@ for IMAGE_REF in "${IMAGE_REFS[@]}"; do
   jq -c --arg image "$IMAGE_REF" '
     def matches: (.matches // []);
     def sev: (.vulnerability.severity // "Unknown") | ascii_downcase;
+    # Other ids for the same advisory (grype keys a GitHub advisory by GHSA, with the CVE
+    # here), so an exemption written against either id matches. Absent when none.
+    def aliases: ([.relatedVulnerabilities[]?.id | strings] - [.vulnerability.id] | unique)
+      | if length > 0 then {aliases: .} else {} end;
     # Registry digest of what was scanned — the recorded ref is usually a
     # floating tag. repoDigests only: manifestDigest is the platform manifest,
     # not the index digest a registry promotes. Unresolvable stays absent.
@@ -342,7 +346,7 @@ for IMAGE_REF in "${IMAGE_REFS[@]}"; do
         fix_version: ((.vulnerability.fix.versions // [])[0] // null),
         fixable:     (.vulnerability.fix.state == "fixed"),
         image:       $image
-      }],
+      } + aliases],
       summary: {
         has_critical: ([matches[] | select(sev == "critical")] | length > 0),
         has_high:     ([matches[] | select(sev == "high")]     | length > 0),

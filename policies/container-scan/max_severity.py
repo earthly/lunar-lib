@@ -17,12 +17,13 @@ component JSON — the option changes the *verdict*, never what is collected.
 `exempt_findings` lists vulnerabilities that were reviewed and accepted, by id
 and exact package version, optionally limited to some images (see
 exemptions.py). Exempt findings drop out of the verdict the same way, and so do
-findings with no fix covered by an exemption record (see exemption_records.py).
+findings covered by an exemption record (see exemption_records.py). Both match
+a finding by its id or any of its aliases.
 """
 
 import sys
 
-from exemption_records import ExemptionRecord, find_record, load_records
+from exemption_records import ExemptionRecord, find_record, finding_ids, load_records
 from exemptions import find_exemption, format_exemptions, parse_exempt_findings
 from helpers import no_scan_data_reasons, pushed_image_refs, scan_snapshots
 from lunar_policy import Check, Node, variable_or_default
@@ -96,7 +97,7 @@ def _dedupe_findings(findings):
     return out
 
 
-def _collect_findings(scan_node, in_scope, exemptions=(), records=()):
+def _collect_findings(scan_node, in_scope, exemptions=(), records=(), needs_record=None):
     """Return `(findings, exempted)` at/above threshold from
     `.container_scan.findings[]`.
 
@@ -105,13 +106,17 @@ def _collect_findings(scan_node, in_scope, exemptions=(), records=()):
     same as the `sca` policy. Exemptions are matched per image, before the
     dedupe merges images, so a vulnerability exempted in one image still fails
     in another. Each exempted finding carries the `exemption` it matched: an
-    `exempt_findings` entry, or an exemption record when it has no fix.
+    `exempt_findings` entry, or an exemption record.
+
+    `records` is a list of exemption records, or a function that returns them.
+    A function is called only when a finding `exempt_findings` didn't cover
+    passes `needs_record` (every such finding when it is None), because reading
+    the records keeps the check pending until collection finishes.
     """
     findings_node = scan_node.get_node(".findings")
     if not findings_node.exists():
         return [], []
-    out = []
-    exempted = []
+    entries = []
     for finding in findings_node:
         severity = (finding.get_value_or_default(".severity", "") or "").lower()
         if severity not in in_scope:
@@ -123,8 +128,10 @@ def _collect_findings(scan_node, in_scope, exemptions=(), records=()):
             # available proxy. It is exactly how trivy computes it, and grype
             # only carries a fix version for findings it marks fixed.
             fixable = bool(fix_version)
+        aliases = finding.get_value_or_default(".aliases", None)
         entry = {
             "id": finding.get_value_or_default(".cve", None),
+            "aliases": aliases if isinstance(aliases, list) else [],
             "severity": severity,
             "package": finding.get_value_or_default(".package", None),
             "version": finding.get_value_or_default(".version", None),
@@ -135,15 +142,24 @@ def _collect_findings(scan_node, in_scope, exemptions=(), records=()):
         }
         exemption = find_exemption(
             exemptions,
-            entry["id"],
+            finding_ids(entry),
             entry["package"],
             entry["version"],
             entry["images"][0] if entry["images"] else None,
-        ) or find_record(records, entry["id"], entry["fixable"])
-        if exemption:
-            exempted.append(dict(entry, exemption=exemption))
-        else:
-            out.append(entry)
+        )
+        entries.append((entry, exemption))
+
+    uncovered = [
+        i for i, (entry, exemption) in enumerate(entries)
+        if exemption is None and (needs_record is None or needs_record(entry))
+    ]
+    if uncovered:
+        loaded = records() if callable(records) else records
+        for i in uncovered:
+            entries[i] = (entries[i][0], find_record(loaded, finding_ids(entries[i][0])))
+
+    out = [entry for entry, exemption in entries if exemption is None]
+    exempted = [dict(entry, exemption=exemption) for entry, exemption in entries if exemption is not None]
     return _dedupe_findings(out), _dedupe_findings(exempted)
 
 
@@ -202,10 +218,14 @@ def _evaluate_scan(c, scan_node, in_scope, min_severity, ignore_unfixable, exemp
                 break
 
     if fail_message is not None:
-        # Records only cover findings with no fix, which ignore_unfixable already
-        # drops; skipping the lookup keeps the check from waiting on them.
-        records = [] if ignore_unfixable else load_records(c)
-        findings, exempted = _collect_findings(scan_node, set(in_scope), exemptions, records)
+        # Read the records only for a finding that would fail: reading them keeps
+        # the check pending until collection finishes. Under ignore_unfixable a
+        # finding with no fix never fails, so it never needs one.
+        findings, exempted = _collect_findings(
+            scan_node, set(in_scope), exemptions,
+            records=lambda: load_records(c),
+            needs_record=(lambda f: f["fixable"]) if ignore_unfixable else None,
+        )
         if ignore_unfixable:
             # Narrow the failure to findings that carry an upgrade target, so
             # an unfixable base-image CVE cannot hold a release gate closed

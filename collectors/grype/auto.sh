@@ -151,6 +151,10 @@ fi
 # fixable = (fix.state == "fixed"); fix_version = first fixed version.
 jq -c --argjson source "$SOURCE_JSON" --argjson extra "$HISTORY_JSON" '
   def sev: (.vulnerability.severity // "Unknown") | ascii_downcase;
+  # Other ids for the same advisory (grype keys a GitHub advisory by GHSA, with the CVE
+  # here), so an exemption written against either id matches. Absent when none.
+  def aliases: ([.relatedVulnerabilities[]?.id | strings] - [.vulnerability.id] | unique)
+    | if length > 0 then {aliases: .} else {} end;
   {
     source: $source,
     vulnerabilities: {
@@ -169,7 +173,7 @@ jq -c --argjson source "$SOURCE_JSON" --argjson extra "$HISTORY_JSON" '
       title:       (.vulnerability.description // null),
       fix_version: ((.vulnerability.fix.versions // [])[0] // null),
       fixable:     (.vulnerability.fix.state == "fixed")
-    }],
+    } + aliases],
     summary: {
       has_critical: ([.matches[] | select(sev == "critical")] | length > 0),
       has_high:     ([.matches[] | select(sev == "high")]     | length > 0),

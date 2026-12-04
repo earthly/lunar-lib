@@ -31,8 +31,9 @@ class Exemption:
             text += " " + " ".join(self.images)
         return text
 
-    def matches(self, vuln_id, package, version, image):
-        if (vuln_id or "").upper() != self.vuln_id.upper():
+    def matches(self, vuln_ids, package, version, image):
+        """`vuln_ids` is the finding's id and aliases; any of them may match."""
+        if self.vuln_id.upper() not in {(i or "").upper() for i in vuln_ids}:
             return False
         if package != self.package or version != self.version:
             return False
@@ -71,9 +72,9 @@ def parse_exempt_findings(raw):
     return exemptions
 
 
-def find_exemption(exemptions, vuln_id, package, version, image):
+def find_exemption(exemptions, vuln_ids, package, version, image):
     for e in exemptions:
-        if e.matches(vuln_id, package, version, image):
+        if e.matches(vuln_ids, package, version, image):
             return e
     return None
 
