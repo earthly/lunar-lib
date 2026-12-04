@@ -16,7 +16,7 @@ This collector writes to the following Component JSON paths:
 |------|------|-------------|
 | `.sca.source` | object | Source metadata (tool name, version, integration method, and `collected_at` scan timestamp) |
 | `.sca.vulnerabilities` | object | Severity counts (critical, high, medium, low, total) |
-| `.sca.findings[]` | array | Individual vulnerability findings with CVE, package, fix info |
+| `.sca.findings[]` | array | Individual vulnerability findings with CVE, package, fix info, and `aliases` (other ids for the same advisory, such as the GHSA id trivy lists next to the CVE) when there are any |
 | `.sca.summary` | object | Summary booleans (has_critical, has_high, all_fixable) |
 | `.sca.history[]` | array | *(opt-in)* Bounded list of prior scan snapshots (source, counts, summary) for point-in-time audit; oldest first. `[0]` is the oldest retained scan — the release-time (`integration="code"`) scan when history is enabled from the first scan. Absent unless `scan_history_size > 0` |
 | `.sca.rescan_count` | number | *(opt-in)* Monotonic tally of completed re-scans, used to enforce `max_rescans` independently of the (capped) `.sca.history[]` length. Present when scan history or `max_rescans` is enabled |
@@ -25,7 +25,7 @@ This collector writes to the following Component JSON paths:
 | `.container_scan.image` | string | The primary (most recently pushed) scanned image reference (e.g. `registry/app:tag`) |
 | `.container_scan.digest` | string | Registry digest of the primary image, resolved at scan time. Absent when the registry reports none |
 | `.container_scan.vulnerabilities` | object | Severity counts across every scanned image (critical, high, medium, low, total) |
-| `.container_scan.findings[]` | array | Individual image findings (OS and application packages), each with the `image` it was found in |
+| `.container_scan.findings[]` | array | Individual image findings (OS and application packages), each with the `image` it was found in and any `aliases` |
 | `.container_scan.images[]` | array | Per-image breakdown: `image`, `digest`, `tool`, `os`, `vulnerabilities`, `summary` |
 | `.container_scan.errors[]` | array | Pushed images that could not be pulled or scanned (`image`, `error`) |
 | `.container_scan.os` | object | Detected base-image OS family and version of the primary image |

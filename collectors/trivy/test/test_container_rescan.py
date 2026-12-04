@@ -385,6 +385,23 @@ class MultiImageTest(Base):
         self.assertEqual(scan["findings"][0]["image"], self.MAIN_IMAGE)
         self.assertEqual(scan["findings"][0]["cve"], "CVE-2026-0001")
 
+
+    def test_records_the_other_ids_of_an_advisory_as_aliases(self):
+        # trivy reports the CVE and lists the GitHub advisory under VendorIDs,
+        # so an exemption written against the GHSA id can still match it.
+        results = json.loads(self.TRIVY_RESULTS)
+        vulns = results["Results"][0]["Vulnerabilities"]
+        vulns.insert(0, {"Severity": "HIGH", "PkgName": "tar", "InstalledVersion": "7.5.22",
+                         "VulnerabilityID": "CVE-2026-140230", "FixedVersion": "8.0.0",
+                         "VendorIDs": ["GHSA-xm6h-2993-3ch9"]})
+        self.fixture("trivy-results.json", json.dumps(results))
+        result, log = self.run_script(dict(self.CRON_ENV))
+        self.assertEqual(result.returncode, 0, msg=result.stderr)
+        tar, curl = self.collected(log, ".container_scan")["findings"]
+        self.assertEqual(tar["cve"], "CVE-2026-140230")
+        self.assertEqual(tar["aliases"], ["GHSA-xm6h-2993-3ch9"])
+        self.assertNotIn("aliases", curl)
+
     def test_one_failing_image_is_recorded_and_the_rest_still_scan(self):
         self.fixture("main.json", self.MULTI_JSON)
         self.failing_scanner(self.IMAGES[1])

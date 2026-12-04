@@ -68,10 +68,11 @@ class MaxSeverityRecordsTest(unittest.TestCase):
         c = run(max_severity, node(sca(NO_FIX), [record("CVE-2026-9001")]))
         self.assertEqual(resolved_status(c), CheckStatus.SKIPPED)
 
-    def test_record_never_covers_a_fixable_finding(self):
+    def test_record_covers_a_fixable_finding(self):
+        # A register entry is a risk acceptance, so it holds for a fix that
+        # can't be taken yet, too.
         c = run(max_severity, node(sca(FIXABLE), [record("CVE-2023-44487")]))
-        self.assertEqual(resolved_status(c), CheckStatus.FAIL)
-        self.assertNotIn("exempted", failure_message(c))
+        self.assertEqual(resolved_status(c), CheckStatus.SKIPPED)
 
     def test_expired_record_does_not_apply(self):
         c = run(max_severity, node(sca(NO_FIX), [record("CVE-2026-9001", until="2026-01-01")]))
@@ -81,10 +82,46 @@ class MaxSeverityRecordsTest(unittest.TestCase):
         c = run(max_severity, node(sca(NO_FIX), [record("CVE-2026-9001")]), LUNAR_VAR_ignore_unfixable="true")
         self.assertEqual(resolved_status(c), CheckStatus.PASS)
 
+    def test_ignore_unfixable_record_exempts_a_fixable_finding(self):
+        c = run(max_severity, node(sca(FIXABLE), [record("CVE-2023-44487")]),
+                LUNAR_VAR_ignore_unfixable="true")
+        self.assertEqual(resolved_status(c), CheckStatus.SKIPPED)
+        reason = next(r.failure_message for r in c._results if r.result == CheckStatus.SKIPPED)
+        self.assertIn("with an available fix, all exempted by exemption records", reason)
 
-    def test_ignore_unfixable_fails_without_waiting_for_records(self):
+    def test_ignore_unfixable_fails_on_the_findings_left(self):
+        other = dict(FIXABLE, package="golang.org/x/crypto", cve="CVE-2024-45337")
+        c = run(max_severity, node(sca(FIXABLE, other), [record("CVE-2023-44487")]),
+                LUNAR_VAR_ignore_unfixable="true")
+        self.assertEqual(resolved_status(c), CheckStatus.FAIL)
+        message = failure_message(c)
+        self.assertIn("1 exempted by exemption records: CVE-2023-44487", message)
+        self.assertIn("CVE-2024-45337", message)
+
+    def test_record_matches_an_alias(self):
+        # grype keys a GitHub advisory by its GHSA id; the register names the CVE.
+        ghsa = dict(FIXABLE, cve="GHSA-qppj-fm5r-hxr3", aliases=["CVE-2023-44487"])
+        c = run(max_severity, node(sca(ghsa), [record("CVE-2023-44487")]),
+                LUNAR_VAR_ignore_unfixable="true")
+        self.assertEqual(resolved_status(c), CheckStatus.SKIPPED)
+
+    def test_bundled_advisory_needs_a_record_for_every_cve(self):
+        bundle = dict(FIXABLE, cve="ALAS2023-2023-377", aliases=["CVE-2023-38545", "CVE-2023-38546"])
+        c = run(max_severity, node(sca(bundle), [record("CVE-2023-38546")]), LUNAR_VAR_ignore_unfixable="true")
+        self.assertEqual(resolved_status(c), CheckStatus.FAIL)
+        c = run(max_severity, node(sca(bundle), [record("CVE-2023-38545"), record("CVE-2023-38546")]),
+                LUNAR_VAR_ignore_unfixable="true")
+        self.assertEqual(resolved_status(c), CheckStatus.SKIPPED)
+
+    def test_ignore_unfixable_waits_for_records_before_failing(self):
         c = run(max_severity, node(sca(FIXABLE), finished=False), LUNAR_VAR_ignore_unfixable="true")
+        self.assertEqual(c.status, CheckStatus.PENDING)
+        c = run(max_severity, node(sca(FIXABLE), finished=True), LUNAR_VAR_ignore_unfixable="true")
         self.assertEqual(c.status, CheckStatus.FAIL)
+
+    def test_ignore_unfixable_does_not_wait_when_nothing_could_fail(self):
+        c = run(max_severity, node(sca(NO_FIX), finished=False), LUNAR_VAR_ignore_unfixable="true")
+        self.assertEqual(c.status, CheckStatus.PASS)
 
     def test_waits_for_records_while_workflows_run(self):
         c = run(max_severity, node(sca(FIXABLE), finished=False))

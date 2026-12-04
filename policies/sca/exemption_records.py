@@ -2,9 +2,10 @@
 
 The `vulnerability-exemptions` collector copies them from a register kept in
 one compliance repository. A record covers a finding while all of these hold:
-the finding's `cve` matches (ignoring case), the record names the component
-being checked, today (UTC) is not past `until`, and the finding has no fix.
-Once a fix ships the record stops applying, so `max-severity` takes over.
+the record names the component being checked, today (UTC) is not past `until`,
+and the record's `cve` is the finding's id (ignoring case), or every one of the
+finding's aliases has a record. A record is an approved risk acceptance, so it
+covers a finding whether or not a fix exists; the register's `until` bounds it.
 """
 
 import datetime
@@ -65,11 +66,19 @@ def load_records(check, component=None, today=None):
     return records
 
 
-def find_record(records, cve, fixable):
-    """Return the record covering a finding, or None. A fixable finding never is."""
-    if fixable or not cve:
-        return None
+def find_record(records, vuln_id, aliases=()):
+    """Return the record covering a finding, or None.
+
+    A record for the finding's own id covers it. Its aliases cover it only all
+    together: a distro advisory (ALAS, ELSA, ...) can bundle several CVEs, so
+    one accepted CVE must not carry the others with it.
+    """
+    by_id = {}
     for record in records:
-        if record.cve.upper() == cve.upper():
-            return record
+        by_id.setdefault(record.cve.upper(), record)
+    if vuln_id and vuln_id.upper() in by_id:
+        return by_id[vuln_id.upper()]
+    alias_ids = [a.strip().upper() for a in aliases or () if isinstance(a, str) and a.strip()]
+    if alias_ids and all(a in by_id for a in alias_ids):
+        return by_id[alias_ids[0]]
     return None

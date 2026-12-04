@@ -44,5 +44,6 @@ Software Composition Analysis (dependency vulnerabilities). **Normalized across 
 - `.sca.vulnerabilities.critical` — Critical count
 - `.sca.summary.has_critical` — Any criticals
 - `.sca.source.tool` — Which tool (if compliance requires specific tool)
+- `.sca.findings[].aliases` — Other ids for the same advisory (grype's GHSA finding lists the CVE, trivy's CVE finding the GHSA); absent when none
 
 **Note:** Policies should use `assert_exists(".sca")` to verify the scanner ran, then check `.sca.vulnerabilities`. Don't check `.sca.source.tool` unless compliance mandates a specific scanner.

@@ -10,8 +10,9 @@ closed indefinitely. The default (`"false"`) fails on every finding at or above
 the threshold, fixable or not. Unfixable findings are always still recorded in
 the component JSON — the option changes the *verdict*, never what is collected.
 
-Findings with no fix that an exemption record covers drop out of the verdict
-too (see exemption_records.py).
+Findings an exemption record covers drop out of the verdict too, matched by
+the finding's id, or by its aliases when every alias has a record (see
+exemption_records.py).
 
 Additionally, if an `alert_url` input is configured, a best-effort
 webhook is POSTed describing the findings (payload schema in webhook.py).
@@ -68,19 +69,23 @@ def _dedupe_findings(findings):
     return out
 
 
-def _collect_findings(sca_node, in_scope, records=()):
+def _collect_findings(sca_node, in_scope, records=(), needs_record=None):
     """Return `(findings, exempted)` at/above threshold from .sca.findings[],
     normalized.
 
     Both are empty when the collector did not emit per-finding detail (e.g. a
     summary-only SCA collector) — the alert still carries the failure message.
     Each exempted finding carries the exemption record it matched.
+
+    `records` is a list of exemption records, or a function that returns them.
+    A function is called only when a finding passes `needs_record` (every
+    finding when it is None), because reading the records keeps the check
+    pending until collection finishes.
     """
     findings_node = sca_node.get_node(".findings")
     if not findings_node.exists():
         return [], []
-    out = []
-    exempted = []
+    entries = []
     for finding in findings_node:
         severity = (finding.get_value_or_default(".severity", "") or "").lower()
         if severity not in in_scope:
@@ -92,14 +97,23 @@ def _collect_findings(sca_node, in_scope, records=()):
             # available proxy. It is exactly how trivy and snyk compute it, and
             # grype only carries a fix version for findings it marks fixed.
             fixable = bool(fix_version)
-        entry = {
+        aliases = finding.get_value_or_default(".aliases", None)
+        entries.append({
             "id": finding.get_value_or_default(".cve", None),
+            "aliases": aliases if isinstance(aliases, list) else [],
             "severity": severity,
             "package": finding.get_value_or_default(".package", None),
             "fix_version": fix_version,
             "fixable": bool(fixable),
-        }
-        record = find_record(records, entry["id"], entry["fixable"])
+        })
+
+    loaded = []
+    if any(needs_record is None or needs_record(e) for e in entries):
+        loaded = records() if callable(records) else records
+    out = []
+    exempted = []
+    for entry in entries:
+        record = find_record(loaded, entry["id"], entry["aliases"]) if loaded else None
         if record:
             exempted.append(dict(entry, exemption=record))
         else:
@@ -211,10 +225,14 @@ def main(node=None):
                     break
 
         if fail_message is not None:
-            # Records only cover findings with no fix, which ignore_unfixable already
-            # drops; skipping the lookup keeps the check from waiting on them.
-            records = [] if ignore_unfixable else load_records(c)
-            findings, exempted = _collect_findings(sca_node, set(in_scope), records)
+            # Read the records only for a finding that would fail: reading them
+            # keeps the check pending until collection finishes. Under
+            # ignore_unfixable a finding with no fix never fails, so it never needs one.
+            findings, exempted = _collect_findings(
+                sca_node, set(in_scope),
+                records=lambda: load_records(c),
+                needs_record=(lambda f: f["fixable"]) if ignore_unfixable else None,
+            )
             if ignore_unfixable:
                 # Narrow the failure to findings that carry an upgrade target, so
                 # an unfixable upstream CVE cannot hold a release gate closed
@@ -232,12 +250,22 @@ def main(node=None):
                         "detail, so fixability could not be verified)"
                     )
                 else:
+                    in_scope_count = len(findings) + len(exempted)
+                    # A finding with no fix would not have failed, so exempting it
+                    # changed nothing worth reporting.
+                    exempted = [f for f in exempted if f["fixable"]]
                     fixable = [f for f in findings if f["fixable"]]
                     if not fixable:
+                        if exempted:
+                            c.skip(
+                                f"{len(exempted)} finding(s) at or above '{min_severity}' with an "
+                                f"available fix, all exempted by exemption records — "
+                                f"{_format_records([f['exemption'] for f in exempted])}"
+                            )
                         # Every in-scope finding is unfixable — nothing actionable
                         # to gate on. They remain in the component JSON.
                         print(
-                            f"[ignore_unfixable] passing: all {len(findings)} finding(s) at or "
+                            f"[ignore_unfixable] passing: all {in_scope_count} finding(s) at or "
                             f"above '{min_severity}' have no fix available",
                             file=sys.stderr,
                         )
@@ -248,14 +276,17 @@ def main(node=None):
                         f"{severity.capitalize()} vulnerability findings with an available fix "
                         f"detected (findings with no available fix ignored)"
                     )
+                    if exempted:
+                        fail_message += (
+                            f" — {len(exempted)} exempted by exemption records: "
+                            f"{_format_records([f['exemption'] for f in exempted])}"
+                        )
             elif exempted:
-                # Records only cover findings with no fix, which ignore_unfixable
-                # already drops, so they matter only when it is off.
                 shown = _format_records([f["exemption"] for f in exempted])
                 if not findings:
                     c.skip(
-                        f"{len(exempted)} finding(s) at or above '{min_severity}', all with no fix "
-                        f"and exempted by exemption records — {shown}"
+                        f"{len(exempted)} finding(s) at or above '{min_severity}', all exempted "
+                        f"by exemption records — {shown}"
                     )
                 # The summary's headline may name a severity only exempt findings had.
                 fail_message = (

@@ -71,10 +71,23 @@ def parse_exempt_findings(raw):
     return exemptions
 
 
-def find_exemption(exemptions, vuln_id, package, version, image):
-    for e in exemptions:
-        if e.matches(vuln_id, package, version, image):
-            return e
+def find_exemption(exemptions, vuln_id, aliases, package, version, image):
+    """Return the entry exempting a finding, or None.
+
+    An entry for the finding's own id exempts it. Its aliases exempt it only
+    when each one has an entry: a distro advisory (ALAS, ELSA, ...) can bundle
+    several CVEs, so one accepted CVE must not carry the others with it.
+    """
+    def entry_for(vid):
+        return next((e for e in exemptions if e.matches(vid, package, version, image)), None)
+
+    found = entry_for(vuln_id)
+    if found:
+        return found
+    alias_ids = [a for a in aliases or () if isinstance(a, str) and a.strip()]
+    covering = [entry_for(a) for a in alias_ids]
+    if covering and all(covering):
+        return covering[0]
     return None
 
 

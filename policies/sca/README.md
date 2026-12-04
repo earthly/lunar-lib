@@ -34,7 +34,7 @@ This policy reads from the following Component JSON paths:
 | `.sca.summary.has_medium` | boolean | SCA collector (preferred) |
 | `.sca.summary.has_low` | boolean | SCA collector (preferred) |
 | `.sca.findings[]` | array | SCA collector — names the offending packages/CVEs in the `max-severity` failure, drives `ignore_unfixable`, and populates the optional webhook alert (`cve`, `severity`, `package`, `fix_version`, `fixable`) |
-| `.compliance.vulnerability_exemptions.records[]` | array | Optional: `vulnerability-exemptions` collector — exemption records for findings with no fix (`cve`, `component`, `until`) |
+| `.compliance.vulnerability_exemptions.records[]` | array | Optional: `vulnerability-exemptions` collector — approved exemption records (`cve`, `component`, `until`) |
 
 **Note:** If collectors don't yet write vulnerability counts, the `max-severity` and `max-total` checks will fail. Use `include: [executed]` to only verify the scanner ran until collectors are enhanced.
 
@@ -189,11 +189,17 @@ collector from a register kept in one compliance repository. `max-severity` and
 `unfixable-reviewed` honor them, so a new or expired exemption needs no config
 change. A record applies to a finding when all of these hold:
 
-- the finding's `cve` matches the record's `cve` (case-insensitive);
+- the record's `cve` is the finding's id (case-insensitive), or every one of the
+  finding's `aliases` has a record. One CVE entry therefore covers grype's GHSA
+  copy of it, but a distro advisory (ALAS, ELSA, ...) that bundles several CVEs
+  needs an entry for each;
 - the record's `component` is the component being checked;
-- today is not past `until`;
-- the finding has no fix. Once a fix ships, the record stops applying and
-  `max-severity` takes over.
+- today is not past `until`.
+
+A record applies whether or not a fix exists: it is an approved risk
+acceptance, bounded by `until`. Under `ignore_unfixable` the check reads the
+records only when a finding with a fix would fail, and waits for collection to
+finish before failing it.
 
 ## Examples
 

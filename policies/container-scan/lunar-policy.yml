@@ -84,9 +84,11 @@ inputs:
       parsed fails the check without exempting anything. `max-total` ignores
       this input.
 
-      Approved records in `.compliance.vulnerability_exemptions.records[]`
-      (written by the `vulnerability-exemptions` collector) also exempt findings
-      that have no fix, read at run time, alongside this input.
+      The id also matches through a finding's `aliases` when every alias has
+      an entry. Approved records in
+      `.compliance.vulnerability_exemptions.records[]` (written by the
+      `vulnerability-exemptions` collector) also exempt findings, read at run
+      time, alongside this input.
     default: ""
   max_total_threshold:
     description: "Maximum total findings allowed (must be configured)"
