@@ -133,10 +133,12 @@ This table lists important sub-objects within each category. For full details, s
 | **[`.ai`](cat-ai.md)** | **AI coding assistant usage (code reviewers, instruction files, authorship)** |
 | `.ai.code_reviewers[]` | Active AI code reviewers (`tool`, `check_name`, `detected`, `last_seen`) |
 | `.ai.instructions.root` | Root instruction file info (`exists`, `filename`, `lines`, `bytes`, `sections[]`) |
-| `.ai.instructions.all[]` | All instruction files (`path`, `dir`, `filename`, `lines`, `bytes`, `sections[]`, `is_symlink`) |
-| `.ai.instructions.count` | Total instruction files found |
-| `.ai.instructions.total_bytes` | Combined size of non-symlink files (context window budget) |
+| `.ai.instructions.all[]` | All instruction files (`path`, `dir`, `filename`, `lines`, `bytes`, `sections[]`, `is_symlink`, `symlink_target`, `resolved_path`) |
+| `.ai.instructions.count` | AGENTS.md files found by the ai collector |
+| `.ai.instructions.total_bytes` | Combined size of the distinct AGENTS.md files the ai collector read, each once at its resolved path (context window budget); entries other collectors append aren't counted |
 | `.ai.instructions.directories[]` | Per-directory view (`dir`, `files[]` with symlink status) |
+| `.ai.instructions.all[].references[]` | Local links and `@` imports (`target`, `kind`, `path`, `exists`, `resolved_path`) |
+| `.ai.agent_docs` | Agent docs directory files (`dirs[]`, `files[]` with `bytes`, `references[]`, `hidden_unicode`, `html_comments`) |
 | `.ai.plans_dir` | Plans directory info (`exists`, `path`, `file_count`) |
 | `.ai.authorship` | AI authorship annotations (`provider`, `total_commits`, `annotated_commits`) |
 | `.ai.authorship.git_ai` | Git AI notes data (`notes_ref_exists`, `commits_with_notes`) |
