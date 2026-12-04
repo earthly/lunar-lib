@@ -43,7 +43,6 @@ AI coding assistant usage — code reviewers, instruction files, plans directori
           "filename": "CLAUDE.md",
           "lines": 85,
           "bytes": 3200,
-          "sections": ["Project Overview", "Architecture", "Build Commands", "Testing"],
           "is_symlink": true,
           "symlink_target": "AGENTS.md"
         },
@@ -58,14 +57,13 @@ AI coding assistant usage — code reviewers, instruction files, plans directori
           "symlink_target": null
         }
       ],
-      "count": 3,
+      "count": 2,
       "total_bytes": 4700,
       "directories": [
         {
           "dir": ".",
           "files": [
-            { "filename": "AGENTS.md", "is_symlink": false },
-            { "filename": "CLAUDE.md", "is_symlink": true, "symlink_target": "AGENTS.md" }
+            { "filename": "AGENTS.md", "is_symlink": false }
           ]
         },
         {
@@ -76,6 +74,19 @@ AI coding assistant usage — code reviewers, instruction files, plans directori
         }
       ],
       "source": { "tool": "find", "integration": "code" }
+    },
+    "native": {
+      "claude": {
+        "instruction_file": {
+          "exists": true,
+          "path": "CLAUDE.md",
+          "lines": 85,
+          "bytes": 3200,
+          "is_symlink": true,
+          "symlink_target": "AGENTS.md"
+        },
+        "instruction_files": { "file_count": 1, "local_file_count": 0, "source": { "tool": "find", "integration": "code" } }
+      }
     },
     "plans_dir": {
       "exists": true,
@@ -100,7 +111,7 @@ AI coding assistant usage — code reviewers, instruction files, plans directori
 The `.ai` namespace is populated by multiple collectors working together:
 
 - **[`ai`](../../collectors/ai)** collector — tool-agnostic data: `instructions`, `plans_dir`, `authorship`
-- **[`claude`](../../collectors/claude)** collector — appends to `code_reviewers[]` and `instructions.all[]` (CLAUDE.md), adds Claude-specific CI detection
+- **[`claude`](../../collectors/claude)** collector — appends to `code_reviewers[]` and `instructions.all[]` (CLAUDE.md and CLAUDE.local.md, names in any letter case), adds Claude-specific CI detection
 - **[`coderabbit`](../../collectors/coderabbit)** collector — appends to `code_reviewers[]`, adds CodeRabbit config
 - **[`codex`](../../collectors/codex)** / **[`gemini`](../../collectors/gemini)** collectors — append their own instruction files and CI invocations
 
@@ -112,8 +123,10 @@ The `.ai` namespace is populated by multiple collectors working together:
 - `.ai.instructions.root.filename` — Which file (AGENTS.md, CLAUDE.md, etc.)
 - `.ai.instructions.root.lines` — Line count for length checks
 - `.ai.instructions.root.sections` — Section headings for content requirements
-- `.ai.instructions.total_bytes` — Combined size for context window budget
-- `.ai.instructions.directories[]` — Per-directory files with symlink status
+- `.ai.instructions.all[]` CLAUDE.md and CLAUDE.local.md entries — Appended by the claude collector (`filename` tells them apart). Files in `.claude/` and its subfolders are included, and names match in any letter case (`claude.md`), with `path` and `filename` as they are on disk. Policies that read every entry, such as the ai policy's length caps, also see committed CLAUDE.local.md files. The claude policy's `claude-md` fails any such entry: in this example, Claude Code reads the root CLAUDE.md instead of AGENTS.md, and never reads `src/backend/AGENTS.md`
+- `.ai.native.claude.instruction_files` — Written on every claude collector run (`file_count` for CLAUDE.md, `local_file_count` for CLAUDE.local.md, `source`), so policies can tell "no CLAUDE.md" from "collector not enabled"
+- `.ai.instructions.count`, `.ai.instructions.total_bytes` — AGENTS.md files found by the ai collector and their combined size (entries other collectors append to `all[]` are not counted)
+- `.ai.instructions.directories[]` — Per-directory AGENTS.md files with symlink status
 - `.ai.plans_dir.exists` — Dedicated plans directory present
 - `.ai.authorship.total_commits` — Commits in scope
 - `.ai.authorship.annotated_commits` — Commits with AI annotations
