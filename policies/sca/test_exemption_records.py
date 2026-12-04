@@ -105,6 +105,14 @@ class MaxSeverityRecordsTest(unittest.TestCase):
                 LUNAR_VAR_ignore_unfixable="true")
         self.assertEqual(resolved_status(c), CheckStatus.SKIPPED)
 
+    def test_bundled_advisory_needs_a_record_for_every_cve(self):
+        bundle = dict(FIXABLE, cve="ALAS2023-2023-377", aliases=["CVE-2023-38545", "CVE-2023-38546"])
+        c = run(max_severity, node(sca(bundle), [record("CVE-2023-38546")]), LUNAR_VAR_ignore_unfixable="true")
+        self.assertEqual(resolved_status(c), CheckStatus.FAIL)
+        c = run(max_severity, node(sca(bundle), [record("CVE-2023-38545"), record("CVE-2023-38546")]),
+                LUNAR_VAR_ignore_unfixable="true")
+        self.assertEqual(resolved_status(c), CheckStatus.SKIPPED)
+
     def test_ignore_unfixable_waits_for_records_before_failing(self):
         c = run(max_severity, node(sca(FIXABLE), finished=False), LUNAR_VAR_ignore_unfixable="true")
         self.assertEqual(c.status, CheckStatus.PENDING)

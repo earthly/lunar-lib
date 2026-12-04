@@ -189,8 +189,10 @@ collector from a register kept in one compliance repository. `max-severity` and
 `unfixable-reviewed` honor them, so a new or expired exemption needs no config
 change. A record applies to a finding when all of these hold:
 
-- the record's `cve` is the finding's id or one of its `aliases`
-  (case-insensitive), so a CVE entry also covers grype's GHSA copy of it;
+- the record's `cve` is the finding's id (case-insensitive), or every one of the
+  finding's `aliases` has a record. One CVE entry therefore covers grype's GHSA
+  copy of it, but a distro advisory (ALAS, ELSA, ...) that bundles several CVEs
+  needs an entry for each;
 - the record's `component` is the component being checked;
 - today is not past `until`.
 

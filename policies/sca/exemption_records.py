@@ -2,10 +2,10 @@
 
 The `vulnerability-exemptions` collector copies them from a register kept in
 one compliance repository. A record covers a finding while all of these hold:
-the record's `cve` is the finding's id or one of its aliases (ignoring case),
-the record names the component being checked, and today (UTC) is not past
-`until`. A record is an approved risk acceptance, so it covers a finding
-whether or not a fix exists; the register's `until` is what bounds it.
+the record names the component being checked, today (UTC) is not past `until`,
+and the record's `cve` is the finding's id (ignoring case), or every one of the
+finding's aliases has a record. A record is an approved risk acceptance, so it
+covers a finding whether or not a fix exists; the register's `until` bounds it.
 """
 
 import datetime
@@ -66,23 +66,19 @@ def load_records(check, component=None, today=None):
     return records
 
 
-def finding_ids(finding):
-    """A finding's id followed by its aliases, each once.
+def find_record(records, vuln_id, aliases=()):
+    """Return the record covering a finding, or None.
 
-    Scanners key one advisory differently (trivy reports `CVE-…`, grype often
-    `GHSA-…`), so collectors record the other ids as `aliases`.
+    A record for the finding's own id covers it. Its aliases cover it only all
+    together: a distro advisory (ALAS, ELSA, ...) can bundle several CVEs, so
+    one accepted CVE must not carry the others with it.
     """
-    ids = []
-    for vuln_id in [finding.get("id")] + list(finding.get("aliases") or []):
-        if isinstance(vuln_id, str) and vuln_id.strip() and vuln_id not in ids:
-            ids.append(vuln_id.strip())
-    return ids
-
-
-def find_record(records, ids):
-    """Return the record covering a finding known by any of `ids`, or None."""
-    wanted = {i.upper() for i in ids if i}
+    by_id = {}
     for record in records:
-        if record.cve.upper() in wanted:
-            return record
+        by_id.setdefault(record.cve.upper(), record)
+    if vuln_id and vuln_id.upper() in by_id:
+        return by_id[vuln_id.upper()]
+    alias_ids = [a.strip().upper() for a in aliases or () if isinstance(a, str) and a.strip()]
+    if alias_ids and all(a in by_id for a in alias_ids):
+        return by_id[alias_ids[0]]
     return None

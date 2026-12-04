@@ -11,7 +11,8 @@ the threshold, fixable or not. Unfixable findings are always still recorded in
 the component JSON — the option changes the *verdict*, never what is collected.
 
 Findings an exemption record covers drop out of the verdict too, matched by
-the finding's id or any of its aliases (see exemption_records.py).
+the finding's id, or by its aliases when every alias has a record (see
+exemption_records.py).
 
 Additionally, if an `alert_url` input is configured, a best-effort
 webhook is POSTed describing the findings (payload schema in webhook.py).
@@ -26,7 +27,7 @@ import sys
 from lunar_policy import Check, variable_or_default
 
 import webhook
-from exemption_records import find_record, finding_ids, load_records
+from exemption_records import find_record, load_records
 
 SEVERITY_ORDER = ["critical", "high", "medium", "low"]
 
@@ -112,7 +113,7 @@ def _collect_findings(sca_node, in_scope, records=(), needs_record=None):
     out = []
     exempted = []
     for entry in entries:
-        record = find_record(loaded, finding_ids(entry)) if loaded else None
+        record = find_record(loaded, entry["id"], entry["aliases"]) if loaded else None
         if record:
             exempted.append(dict(entry, exemption=record))
         else:

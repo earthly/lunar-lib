@@ -18,7 +18,7 @@ from lunar_policy import CheckStatus, Node  # noqa: E402
 
 import max_severity  # noqa: E402
 import unfixable_reviewed  # noqa: E402
-from exemption_records import find_record, finding_ids, load_records  # noqa: E402
+from exemption_records import find_record, load_records  # noqa: E402
 from test_max_severity import failure_message, lunar_env, resolved_status  # noqa: E402
 
 COMPONENT = "github.com/acme/api"
@@ -96,19 +96,16 @@ class LoadRecordsTest(unittest.TestCase):
     def test_no_component_id_applies_nothing(self):
         self.assertEqual(self.load([record("CVE-1")], component=""), [])
 
-    def test_find_record_ignores_case_and_matches_any_id(self):
-        records = self.load([record("cve-2026-10536")])
-        self.assertIsNotNone(find_record(records, ["CVE-2026-10536"]))
-        self.assertIsNotNone(find_record(records, ["GHSA-xxxx-yyyy-zzzz", "CVE-2026-10536"]))
-        self.assertIsNone(find_record(records, ["GHSA-xxxx-yyyy-zzzz"]))
-        self.assertIsNone(find_record(records, []))
-
-    def test_finding_ids_lists_the_id_then_aliases_once(self):
-        self.assertEqual(
-            finding_ids({"id": "GHSA-1", "aliases": ["CVE-1", "GHSA-1", "", None]}),
-            ["GHSA-1", "CVE-1"],
-        )
-        self.assertEqual(finding_ids({"id": None}), [])
+    def test_find_record_ignores_case_and_needs_every_alias(self):
+        records = self.load([record("cve-2026-10536"), record("CVE-2026-10537")])
+        self.assertIsNotNone(find_record(records, "CVE-2026-10536"))
+        # A GHSA finding with its one CVE as an alias.
+        self.assertIsNotNone(find_record(records, "GHSA-xxxx-yyyy-zzzz", ["CVE-2026-10536"]))
+        # A distro advisory bundling two CVEs: covered only when both have a record.
+        self.assertIsNotNone(find_record(records, "ALAS-1", ["CVE-2026-10536", "CVE-2026-10537"]))
+        self.assertIsNone(find_record(records, "ALAS-2", ["CVE-2026-10536", "CVE-2026-99999"]))
+        self.assertIsNone(find_record(records, "GHSA-xxxx-yyyy-zzzz", []))
+        self.assertIsNone(find_record(records, None))
 
 
 class MaxSeverityRecordsTest(unittest.TestCase):
@@ -166,6 +163,44 @@ class MaxSeverityRecordsTest(unittest.TestCase):
                 LUNAR_VAR_min_severity="critical", LUNAR_VAR_ignore_unfixable="true",
                 LUNAR_VAR_exempt_findings="CVE-2026-11111 libssl3@3.5.7-r0")
         self.assertEqual(c.status, CheckStatus.PASS)  # a skip reads as PASS on .status
+        self.assertIn("exempt_findings", skip_reason(c))
+
+
+class BundledAdvisoryTest(unittest.TestCase):
+    """grype keys distro findings by advisory ids that bundle several CVEs. An
+    entry for one of them must not exempt the others."""
+
+    CURL = {"severity": "high", "package": "curl-minimal", "version": "7.88.1-1.amzn2023.0.1",
+            "ecosystem": "rpm", "cve": "ALAS2023-2023-377", "fix_version": "8.2.1-1.amzn2023.0.3",
+            "fixable": True, "image": IMAGE, "aliases": ["CVE-2023-38545", "CVE-2023-38546"]}
+
+    def gate(self, records=None, exempt=""):
+        return run(max_severity, node(scan(self.CURL), records or []),
+                   LUNAR_VAR_min_severity="high", LUNAR_VAR_ignore_unfixable="true",
+                   LUNAR_VAR_exempt_findings=exempt)
+
+    def test_a_record_for_one_bundled_cve_exempts_nothing(self):
+        c = self.gate([record("CVE-2023-38546")])
+        self.assertEqual(resolved_status(c), CheckStatus.FAIL)
+        self.assertIn("ALAS2023-2023-377", failure_message(c))
+        self.assertNotIn("exempted", failure_message(c))
+
+    def test_records_for_every_bundled_cve_exempt_it(self):
+        c = self.gate([record("CVE-2023-38545"), record("CVE-2023-38546")])
+        self.assertEqual(resolved_status(c), CheckStatus.SKIPPED)
+
+    def test_a_record_for_the_advisory_id_exempts_it(self):
+        self.assertEqual(resolved_status(self.gate([record("ALAS2023-2023-377")])), CheckStatus.SKIPPED)
+
+    def test_an_exempt_findings_entry_for_one_bundled_cve_exempts_nothing(self):
+        c = self.gate(exempt="CVE-2023-38546 curl-minimal@7.88.1-1.amzn2023.0.1")
+        self.assertEqual(resolved_status(c), CheckStatus.FAIL)
+        self.assertIn("ALAS2023-2023-377", failure_message(c))
+
+    def test_exempt_findings_entries_for_every_bundled_cve_exempt_it(self):
+        c = self.gate(exempt="CVE-2023-38545 curl-minimal@7.88.1-1.amzn2023.0.1\n"
+                             "CVE-2023-38546 curl-minimal@7.88.1-1.amzn2023.0.1")
+        self.assertEqual(resolved_status(c), CheckStatus.SKIPPED)
         self.assertIn("exempt_findings", skip_reason(c))
 
 

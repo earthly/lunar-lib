@@ -18,12 +18,12 @@ component JSON — the option changes the *verdict*, never what is collected.
 and exact package version, optionally limited to some images (see
 exemptions.py). Exempt findings drop out of the verdict the same way, and so do
 findings covered by an exemption record (see exemption_records.py). Both match
-a finding by its id or any of its aliases.
+a finding by its id, or by its aliases when every alias is covered.
 """
 
 import sys
 
-from exemption_records import ExemptionRecord, find_record, finding_ids, load_records
+from exemption_records import ExemptionRecord, find_record, load_records
 from exemptions import find_exemption, format_exemptions, parse_exempt_findings
 from helpers import no_scan_data_reasons, pushed_image_refs, scan_snapshots
 from lunar_policy import Check, Node, variable_or_default
@@ -142,7 +142,8 @@ def _collect_findings(scan_node, in_scope, exemptions=(), records=(), needs_reco
         }
         exemption = find_exemption(
             exemptions,
-            finding_ids(entry),
+            entry["id"],
+            entry["aliases"],
             entry["package"],
             entry["version"],
             entry["images"][0] if entry["images"] else None,
@@ -156,7 +157,8 @@ def _collect_findings(scan_node, in_scope, exemptions=(), records=(), needs_reco
     if uncovered:
         loaded = records() if callable(records) else records
         for i in uncovered:
-            entries[i] = (entries[i][0], find_record(loaded, finding_ids(entries[i][0])))
+            entry = entries[i][0]
+            entries[i] = (entry, find_record(loaded, entry["id"], entry["aliases"]))
 
     out = [entry for entry, exemption in entries if exemption is None]
     exempted = [dict(entry, exemption=exemption) for entry, exemption in entries if exemption is not None]
