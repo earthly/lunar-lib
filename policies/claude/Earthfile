@@ -1,0 +1,12 @@
+VERSION 0.8
+
+# Unit tests for the Claude policy checks. Wired into the root +test target.
+test:
+    FROM python:3.12-alpine
+    WORKDIR /workspace
+    COPY requirements.txt .
+    RUN pip install --no-cache-dir -r requirements.txt
+    # Property-based tests only; not a runtime dependency of the policy.
+    RUN pip install --no-cache-dir hypothesis==6.170.27
+    COPY *.py .
+    RUN python -m unittest test_claude_policies test_claude_properties -v
