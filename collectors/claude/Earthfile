@@ -10,3 +10,13 @@ image:
     ARG VERSION=main
     SAVE IMAGE --push earthly/lunar-lib:claude-$VERSION
 
+
+test:
+    FROM ../../+base-image
+    # Property-based tests only; not part of the collector image.
+    RUN pip install --no-cache-dir hypothesis==6.170.27
+    WORKDIR /workspace
+    COPY instruction-file.sh .
+    COPY --dir test .
+    RUN bash test/test_instruction_file.sh
+    RUN python3 -m unittest discover -s test -p 'test_*.py' -v

@@ -64,10 +64,17 @@ collectors:
 
   - name: instruction-file
     description: |
-      Discovers CLAUDE.md instruction files across the repository. Records file path,
-      line count, byte size, and whether it is a symlink to AGENTS.md. Writes to
-      ai.native.claude.instruction_file and appends to ai.instructions.all[] for
-      normalized cross-tool access.
+      Discovers CLAUDE.md and CLAUDE.local.md instruction files committed to the
+      component, in any directory (.claude/ and its subfolders included) and with names
+      in any letter case, as Claude Code reads claude.md on a case-insensitive filesystem.
+      Paths are reported as they are on disk. node_modules/ and .git/ are skipped. An
+      untracked, gitignored CLAUDE.local.md on someone's machine is not seen.
+      Records each file's path, filename, line count, byte size, and whether it is a symlink
+      (with its target).
+      Records the root CLAUDE.md (or .claude/CLAUDE.md, or else the first CLAUDE.md by path
+      in byte order) on its own, adds every file of either name to the cross-tool instruction file
+      list, and on every run notes how many of each it found, so policies can tell "no
+      CLAUDE.md" from "collector not enabled".
     mainBash: instruction-file.sh
     hook:
       type: code
@@ -136,6 +143,11 @@ example_component_json: |
             "bytes": 3200,
             "is_symlink": true,
             "symlink_target": "AGENTS.md"
+          },
+          "instruction_files": {
+            "file_count": 1,
+            "local_file_count": 0,
+            "source": { "tool": "find", "integration": "code" }
           },
           "cicd": {
             "cmds": [

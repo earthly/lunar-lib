@@ -79,6 +79,7 @@ plugin-source:
 test:
     BUILD +github-app-auth-test
     BUILD ./collectors/repo-boilerplate+test
+    BUILD ./collectors/claude+test
     BUILD ./collectors/backstage+test
     BUILD --pass-args ./collectors/backstage+test-offline
     BUILD --pass-args ./collectors/ci-archive+test
@@ -118,6 +119,7 @@ test:
     BUILD ./policies/scala+test
     BUILD ./policies/dotnet+test
     BUILD ./policies/ai+test
+    BUILD ./policies/claude+test
     BUILD ./policies/compliance-docs+test
     BUILD ./policies/git+test
     BUILD ./policies/vcs+test
