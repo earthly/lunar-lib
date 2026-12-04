@@ -53,6 +53,6 @@ As your AI development practices mature, consider promoting:
 1. `ai.instruction-file-exists` → `report-pr` (once all repos have instruction files)
 2. `claude.cli-safe-flags` → `report-pr` (once CI pipelines are standardized)
 3. Add `ai.instruction-file-sections` to enforce required sections in instruction files
-4. Add `claude.symlinked-aliases` to ensure CLAUDE.md symlinks alongside AGENTS.md
+4. Add `claude.claude-md` to keep agent instructions in AGENTS.md, with no CLAUDE.md in the component. It needs the `claude` collector and policy at the lunar-lib release that adds it, newer than the `@v1.1.0` this pack pins
 5. Raise `ai.ai-authorship-annotated` threshold with `min_annotation_percentage` to enforce annotation coverage
 6. Add `coderabbit.config-exists` to require CodeRabbit configuration
