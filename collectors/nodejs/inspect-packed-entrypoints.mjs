@@ -1,5 +1,5 @@
-// Compare what a packed npm package's own package.json promises in main, bin and
-// exports with the files in that same archive.
+// Compare what a packed package's own package.json promises in main, bin and
+// exports with the files in that same archive. npm, pnpm and Yarn all write this format.
 //
 // Usage: node inspect-packed-entrypoints.mjs <archive.tgz>
 //
@@ -8,7 +8,8 @@
 // inspected. Exits 0 either way; a non-zero exit is a bug in this script.
 //
 // The archive is listed with the runner's tar: Node.js has gzip but no tar reader.
-// Syntax is kept to what Node.js 14 runs, since this uses whichever Node.js ran npm.
+// Syntax is kept to what Node.js 14 runs, since this uses whichever Node.js ran the
+// package manager.
 
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -25,15 +26,21 @@ function tar(args, archive) {
   }
 }
 
-// The files npm packed, relative to the package root. npm puts everything under package/.
+// The files packed, relative to the package root. npm, pnpm and Yarn put everything
+// under package/.
 function packedFiles(archive) {
   const files = new Set();
-  for (const line of tar(['-tzf', '-'], archive).toString('latin1').split('\n')) {
+  const lines = tar(['-tzf', '-'], archive).toString('latin1').split('\n');
+  // Yarn 1 also writes directory entries. A verbose listing starts each line with the
+  // entry's type, as ls -l does, in the same order.
+  const types = tar(['-tvzf', '-'], archive).toString('latin1').split('\n').map((line) => line[0]);
+  lines.forEach((line, i) => {
+    if (types[i] === 'd') return;
     // Outside a UTF-8 locale tar prints a non-ASCII byte as an octal escape (\303\251).
     const unescaped = line.replace(/\\(\\|[0-7]{3})/g, (_, e) => (e === '\\' ? e : String.fromCharCode(parseInt(e, 8))));
     const name = Buffer.from(unescaped, 'latin1').toString('utf8').replace(/^\.\//, '');
     if (name.startsWith('package/') && !name.endsWith('/')) files.add(name.slice('package/'.length));
-  }
+  });
   return files;
 }
 

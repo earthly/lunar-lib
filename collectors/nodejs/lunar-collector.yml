@@ -105,8 +105,9 @@ collectors:
 
   - name: npm-packed-entrypoints
     description: |
-      Inspects the archive a CI `npm pack` just wrote and compares the files it
-      holds with what its own package.json promises in main, bin and exports.
+      Inspects each archive a CI `npm pack` just wrote, one per workspace with
+      --workspaces, and compares the files it holds with what its own package.json
+      promises in main, bin and exports.
       Records what it checked, each promised file that is missing, and the
       entries it can't evaluate yet.
     mainBash: npm-packed-entrypoints.sh
@@ -118,9 +119,39 @@ collectors:
         - value: pack
     keywords: ["npm pack", "package exports", "missing files", "npm publish", "package.json exports"]
 
+  - name: pnpm-packed-entrypoints
+    description: |
+      Inspects each archive a CI `pnpm pack` just wrote, one per package with -r
+      or --filter, and compares the files it holds with what the packed
+      package.json promises in main, bin and exports, after pnpm applies publishConfig. Records what it checked, each promised
+      file that is missing, and the entries it can't evaluate yet.
+    mainBash: pnpm-packed-entrypoints.sh
+    hook:
+      type: ci-after-command
+      binary:
+        name: pnpm
+      args:
+        - value: pack
+    keywords: ["pnpm pack", "package exports", "missing files", "pnpm publish", "publishConfig"]
+
+  - name: yarn-packed-entrypoints
+    description: |
+      Inspects the archive a CI `yarn pack` (Yarn 1 or 2+) just wrote and compares
+      the files it holds with what the packed package.json promises in main, bin
+      and exports. Records what it checked, each promised file that is missing,
+      and the entries it can't evaluate yet.
+    mainBash: yarn-packed-entrypoints.sh
+    hook:
+      type: ci-after-command
+      binary:
+        name: yarn
+      args:
+        - value: pack
+    keywords: ["yarn pack", "package exports", "missing files", "yarn npm publish", "publishConfig"]
+
 inputs:
-  npm_pack_destination:
-    description: Directory your CI's `npm pack` writes its archive to, relative to the directory npm runs in. Setting it enables npm-packed-entrypoints; pack into a new, empty directory each time. A --pack-destination flag on the command takes precedence. Empty disables the sub-collector
+  pack_destination:
+    description: Directory your CI's `npm pack`, `pnpm pack` or `yarn pack` writes its archives to, relative to the directory the pack runs in. Setting it enables npm-packed-entrypoints, pnpm-packed-entrypoints and yarn-packed-entrypoints; pack into a new, empty directory each time. A --pack-destination, --out or --filename flag on the command takes precedence. Empty disables them
     default: ""
 
 example_component_json: |

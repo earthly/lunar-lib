@@ -191,6 +191,17 @@ class SeveralRecordsTest(IsolatedVar):
         self.assertEqual(outcome(c), CheckStatus.FAIL)
         self.assertIn("`main` of `@acme/icons` points to `./index.js`", failures(c)[0])
 
+    def test_workspace_pack_names_the_package_with_the_missing_file(self):
+        # What the collector records for one `npm pack --workspaces` or `pnpm -r pack`.
+        for tool in ("npm", "pnpm"):
+            with self.subTest(tool=tool):
+                source = {"tool": tool, "integration": "ci"}
+                ui = record(source=source)
+                icons = record(missing=[MISSING_IMPORT], name="@acme/icons", archive="acme-icons-1.0.0.tgz", source=source)
+                c = run_check([ui, icons])
+                self.assertEqual(outcome(c), CheckStatus.FAIL)
+                self.assertEqual(failures(c), [BUTTON_MESSAGE.replace("@acme/ui", "@acme/icons").replace("acme-ui", "acme-icons")])
+
     def test_same_problem_in_identical_runs_is_reported_once(self):
         records = [record(missing=[MISSING_IMPORT], run_id="100"), record(missing=[MISSING_IMPORT], run_id="101")]
         self.assertEqual(failures(run_check(records)), [BUTTON_MESSAGE])
