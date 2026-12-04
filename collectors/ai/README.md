@@ -25,6 +25,7 @@ This integration provides the following collectors (use `include` to select a su
 | Collector | Hook | Description |
 |-----------|------|-------------|
 | `instruction-files` | `code` | Discovers AGENTS.md files with metadata and symlink status |
+| `agent-docs` | `code` | Scans the agent docs directories for Markdown files: size, links and `@` imports, hidden Unicode, HTML comments |
 | `plans-dir` | `code` | Checks for a dedicated AI plans directory |
 | `ai-authorship` | `code` | Collects AI authorship annotations from commits via Git AI standard or git trailers |
 
