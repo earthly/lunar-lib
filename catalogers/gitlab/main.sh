@@ -448,8 +448,9 @@ SIMPLE_PAGES=0
 # shellcheck disable=SC2016  # $g is a jq variable
 ROW_JQ='def row($g): {id, path_with_namespace, description, topics: (.topics // .tag_list // []), archived, visibility, default_branch, group: $g, namespace_kind: .namespace.kind, pending_deletion: ((.marked_for_deletion_on // .marked_for_deletion_at) != null), is_fork: has("forked_from_project"), forked_from: (.forked_from_project.path_with_namespace // null)};'
 
-# A group scheduled for deletion is renamed <path>-deletion_scheduled-<id>, and
-# an include_groups entry naming it 404s once the group is purged or restored.
+# A group scheduled for deletion is renamed <path>-deletion_scheduled-<id>
+# unless it holds container images, and an include_groups entry naming it 404s
+# once the group is purged or restored.
 DELETION_RENAME_RE='-deletion_scheduled-([0-9]+)$'
 
 # confirm_deleted_group <configured-path> <group-id>
@@ -636,8 +637,9 @@ jq -s \
       | select((.pending_deletion
                 or (.id as $id | .path_with_namespace
                     | endswith("-deletion_scheduled-\($id)") or endswith("-deleted-\($id)"))) | not)
-      # A group scheduled for deletion is renamed the same way, but the
-      # projects under it are not flagged: only their path changes.
+      # A group scheduled for deletion is renamed the same way (unless it holds
+      # container images), but the projects under it are not flagged: only
+      # their path changes.
       | select(.path_with_namespace | split("/") | .[:-1] | any(test("-deletion_scheduled-[0-9]+$")) | not)
       | . + {norm_topics: [(.topics // [])[] | norm] }
       # allow ∩ topics, expressed as set difference twice
