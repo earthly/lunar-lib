@@ -10,8 +10,9 @@ landing_page:
   display_name: "AI Collector"
   long_description: |
     Track tool-agnostic AI coding assistant usage across your organization.
-    Collects agent instruction files, plans directories, and AI authorship
-    annotations. Part of the unified ai.* namespace.
+    Collects agent instruction files (size, headings, links, @imports and
+    hidden Unicode), agent docs directories, plans directories, and AI
+    authorship annotations. Part of the unified ai.* namespace.
   categories: ["code-analysis"]
   icon: "assets/ai.svg"
   status: "experimental"
@@ -36,13 +37,25 @@ collectors:
   - name: instruction-files
     description: |
       Discovers the vendor-neutral AGENTS.md instruction file across the repository. Records
-      each file's path, line count, byte size, markdown section headings, and symlink status.
-      Tool-specific instruction files (CLAUDE.md, CODEX.md, GEMINI.md) are discovered by
-      their respective tool collectors.
+      each file's path, line count, byte size, markdown section headings, symlink status, the
+      local links and @imports it contains (and whether each target exists), the files its
+      @imports pull in, any hidden Unicode and any HTML comments. Tool-specific instruction files (CLAUDE.md,
+      CODEX.md, GEMINI.md) are discovered by their respective tool collectors.
     mainBash: instruction-files.sh
     hook:
       type: code
     keywords: ["agents.md", "ai instructions", "agent context", "coding assistant"]
+
+  - name: agent-docs
+    description: |
+      Scans the agent docs directories (default .agents/docs), where AGENTS.md links out to
+      detail, for Markdown files. Records each file's path, line count, byte size, symlink
+      status, the local links and @imports it contains (and whether each target exists), any
+      hidden Unicode and any HTML comments. Writes nothing when none of the directories exist.
+    mainBash: agent-docs.sh
+    hook:
+      type: code
+    keywords: ["agent docs", "agents.md", "ai instructions", "progressive disclosure"]
 
   - name: plans-dir
     description: |
@@ -69,6 +82,9 @@ inputs:
   md_find_command:
     description: Command to find AGENTS.md instruction files (must output one file path per line)
     default: "find . \\( -type f -o -type l \\) -name AGENTS.md -not -path '*/node_modules/*' -not -path '*/.git/*'"
+  agent_docs_dirs:
+    description: Comma-separated directories holding agent docs that AGENTS.md links to, scanned recursively for .md files by the agent-docs collector (empty disables the scan)
+    default: ".agents/docs"
   plans_dir_paths:
     description: Comma-separated list of candidate paths for the plans directory (first match wins)
     default: ".agents/plans,.ai/plans"
@@ -99,12 +115,44 @@ example_component_json: |
             "bytes": 3200,
             "sections": ["Project Overview", "Architecture", "Build Commands", "Testing"],
             "is_symlink": false,
-            "symlink_target": null
+            "symlink_target": null,
+            "resolved_path": "AGENTS.md",
+            "references": [
+              { "target": ".agents/docs/testing.md", "kind": "link", "path": ".agents/docs/testing.md", "exists": true, "resolved_path": ".agents/docs/testing.md" }
+            ],
+            "imports": [],
+            "import_bytes": 0,
+            "hidden_unicode": { "count": 0, "kinds": {}, "line_numbers": [] },
+            "html_comments": { "count": 0, "line_numbers": [] }
           }
         ],
         "count": 1,
         "total_bytes": 3200,
-        "source": { "tool": "find", "integration": "code" }
+        "directories": [
+          { "dir": ".", "files": [{ "filename": "AGENTS.md", "is_symlink": false }] }
+        ],
+        "source": { "tool": "ai", "integration": "code" }
+      },
+      "agent_docs": {
+        "dirs": [".agents/docs"],
+        "files": [
+          {
+            "path": ".agents/docs/testing.md",
+            "dir": ".agents/docs",
+            "filename": "testing.md",
+            "lines": 140,
+            "bytes": 5400,
+            "is_symlink": false,
+            "symlink_target": null,
+            "resolved_path": ".agents/docs/testing.md",
+            "references": [],
+            "hidden_unicode": { "count": 0, "kinds": {}, "line_numbers": [] },
+            "html_comments": { "count": 0, "line_numbers": [] }
+          }
+        ],
+        "count": 1,
+        "total_bytes": 5400,
+        "source": { "tool": "ai", "integration": "code" }
       },
       "plans_dir": {
         "exists": true,

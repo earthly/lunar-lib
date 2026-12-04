@@ -1,0 +1,12 @@
+VERSION 0.8
+
+test:
+    FROM ../../+base-image
+    WORKDIR /workspace
+    # Test-only dependencies with their own dependencies pinned, not part of the published image.
+    RUN pip install --no-cache-dir hypothesis==6.170.27 sortedcontainers==2.4.0 markdown-it-py==4.3.0 mdurl==0.1.2
+    COPY scan_markdown.py instruction-files.sh agent-docs.sh lunar-collector.yml .
+    COPY --dir test .
+    RUN python3 -m unittest test/test_scan_markdown.py -v
+    RUN python3 test/test_properties.py -v
+    RUN bash test/test_instruction_files.sh
