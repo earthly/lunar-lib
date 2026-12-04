@@ -38,10 +38,10 @@ On GitHub it passes when the default branch requires at least one approval. GitH
 
 On GitLab it reads the project's approval rules and settings, set on the project or inherited from its top-level group or the instance. They pass when:
 
-- an approval rule applies to the default branch and actually requires an approval. A rule GitLab approves automatically, because it has too few eligible approvers once the author is left out, doesn't count;
+- an approval rule applies to the default branch and actually requires an approval. A rule GitLab can approve automatically doesn't count: one with too few eligible approvers once the author is left out, or, while **Prevent approvals by users who add commits** is on, any rule except All eligible users, because commits can name its approvers;
 - **Prevent approval by merge request creator** is on (the default);
 - **Prevent editing approval rules in merge requests** is on, because while it's off an author can remove the rules from their own merge request;
-- with `committers_count_as_authors: "true"`, **Prevent approvals by users who add commits** is on too. The gitlab collector records that setting on every read, so the input only changes what the check requires.
+- with `committers_count_as_authors: "true"`, **Prevent approvals by users who add commits** is on too, so only All eligible users rules count. The gitlab collector records that setting on every read, so the input only changes what the check requires.
 
 This release doesn't check central policies. GitLab Ultimate's merge request approval policies, usually set once for a whole group, aren't read, so a project that relies only on one fails until a later release reads them; turning on the settings above passes it now. Reading policies takes a GraphQL read and a token with at least the Developer role, or an instance Auditor, so it ships separately.
 

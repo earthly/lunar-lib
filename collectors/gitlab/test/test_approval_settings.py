@@ -183,18 +183,34 @@ class ApprovalSettingsTest(unittest.TestCase):
 
     def test_a_regular_rule_counts_only_while_gitlab_cant_approve_it_automatically(self):
         cases = [
-            # (eligible, required, author approval allowed) -> enforced_rule_approvals
-            ((1, 1, False), 0),  # the author is its only approver: auto-approved
-            ((2, 1, False), 1),
-            ((2, 2, False), 0),
-            ((1, 1, True), 1),   # the author stays eligible, so one approver is enough
+            # (eligible, required, author approval allowed, committer approval prevented) -> enforced_rule_approvals
+            ((1, 1, False, False), 0),  # the author is its only approver: auto-approved
+            ((2, 1, False, False), 1),
+            ((2, 2, False, False), 0),
+            ((1, 1, True, False), 1),   # the author stays eligible, so one approver is enough
+            ((2, 1, False, True), 0),   # commits can name every approver: auto-approved
+            ((9, 1, True, True), 0),
         ]
-        for (eligible, required, author_allowed), want in cases:
-            with self.subTest(eligible=eligible, required=required, author_allowed=author_allowed):
+        for (eligible, required, author_allowed, committers_prevented), want in cases:
+            with self.subTest(eligible=eligible, required=required, author_allowed=author_allowed,
+                              committers_prevented=committers_prevented):
                 self.reset()
                 self.protected_project(
                     rules=[rule("Security", "regular", required=required, eligible=eligible)],
-                    settings=dict(GOOD_SETTINGS, merge_requests_author_approval=author_allowed))
+                    settings=dict(GOOD_SETTINGS, merge_requests_author_approval=author_allowed,
+                                  merge_requests_disable_committers_approval=committers_prevented))
+                self.run_script()
+                self.assertEqual(self.approval_settings()["enforced_rule_approvals"], want)
+
+    def test_committer_prevention_leaves_only_all_eligible_users_rules(self):
+        # GitLab filters everyone the MR's commits name, author or committer, out of a
+        # rule's approvers; the MR author writes those commits, so a regular rule can be
+        # emptied and approved automatically. An any_approver rule never is.
+        backend = rule("Backend", "regular", required=1, eligible=2)
+        for rules, want in (([backend], 0), ([backend, rule(required=1)], 1)):
+            with self.subTest(rules=[r["name"] for r in rules]):
+                self.reset()
+                self.protected_project(rules=rules)
                 self.run_script()
                 self.assertEqual(self.approval_settings()["enforced_rule_approvals"], want)
 

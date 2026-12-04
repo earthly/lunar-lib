@@ -130,7 +130,9 @@ DISMISS_STALE=$(echo "$APPROVAL_SETTINGS" | jq '.reset_approvals_on_push // fals
 # approval_settings, for the vcs require-non-author-approval check. A rule
 # counts only if it applies to the default branch and GitLab can't approve it
 # automatically: GitLab approves a non-any_approver rule that requires more
-# approvals than it has eligible approvers once the author is removed.
+# approvals than it has eligible approvers once the author is removed, and,
+# with committer prevention on, everyone the MR's commits name. The author
+# writes that commit metadata, so then no regular rule counts.
 if [ "$RULES_CODE" = 200 ] && [ "$SETTINGS_CODE" = 200 ]; then
   APPROVAL_JSON=$(jq -cn --arg b "$DEFAULT_BRANCH" \
     --slurpfile rules <(printf '%s' "$RULES") --slurpfile s <(printf '%s' "$APPROVAL_SETTINGS") '
@@ -149,6 +151,7 @@ if [ "$RULES_CODE" = 200 ] && [ "$SETTINGS_CODE" = 200 ]; then
               | select((.rule_type // "regular") as $t
                   | $t == "any_approver"
                     or ($t == "regular" and .name != "Lunar guardrails"
+                        and ($s.merge_requests_disable_committers_approval | not)
                         and (((.eligible_approvers // []) | length) as $e
                              | if $s.merge_requests_author_approval then $e >= .approvals_required
                                else $e > .approvals_required end)))

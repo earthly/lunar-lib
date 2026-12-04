@@ -148,10 +148,12 @@ GitLab exposes a single `merge_method` (`merge`, `rebase_merge`, `ff`) plus squa
 **Which approval rules count.** A rule counts when it applies to the default branch (all protected branches, all branches, or a listed protected branch matching it) and actually requires an approval:
 
 - `any_approver` rules ("All eligible users") with at least one required approval always count. GitLab never approves them automatically.
-- `regular` rules count only while GitLab can't approve them automatically. It does that for a rule with more required approvals than eligible approvers, counted after it removes the author when author approval is prevented. So the rule needs more eligible approvers than it requires when author approval is prevented, and at least as many otherwise. A positive count on a rule nobody can satisfy proves nothing.
+- `regular` rules count only while GitLab can't approve them automatically, which it does once fewer eligible approvers are left than the rule requires. GitLab leaves out the author when author approval is prevented and, while **Prevent approvals by users who add commits** is on, everyone the merge request's commits name as author or committer. The author writes that commit metadata, so with that setting on no `regular` rule counts. Otherwise a rule needs more eligible approvers than it requires when author approval is prevented, and at least as many when it isn't.
 - `report_approver` rules apply only when a report triggers them, so they don't count. Neither does Lunar's own merge-gate rule (`Lunar guardrails`), which only Lunar's account can approve.
 
 The largest count among those rules goes in `approval_settings.enforced_rule_approvals`. `minimum-approvals` keeps reading `required_approvals`, which is unchanged.
+
+On GitLab.com, a group that drops to the Free plan keeps its approval rules and settings, and the API still returns them, but GitLab stops enforcing them. The collector doesn't read the plan when those reads succeed, so the check can pass there.
 
 ### Branch-protection field mapping
 
