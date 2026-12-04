@@ -149,14 +149,8 @@ collectors:
     keywords: ["yarn pack", "package exports", "missing files", "yarn npm publish", "publishConfig"]
 
 inputs:
-  npm_pack_destination:
-    description: Directory your CI's `npm pack` writes its archive to, relative to the directory npm runs in. Setting it enables npm-packed-entrypoints; pack into a new, empty directory each time. A --pack-destination flag on the command takes precedence. Empty disables the sub-collector
-    default: ""
-  pnpm_pack_destination:
-    description: Directory your CI's `pnpm pack` writes its archive to, relative to the package directory. Setting it enables pnpm-packed-entrypoints; pack into a new, empty directory each time. A --pack-destination or --out flag on the command takes precedence. Empty disables the sub-collector
-    default: ""
-  yarn_pack_destination:
-    description: Directory your CI's `yarn pack` writes its archive to, relative to the directory Yarn runs in. Setting it enables yarn-packed-entrypoints; pack into a new, empty directory each time. An --out (Yarn 2+) or --filename (Yarn 1) flag on the command takes precedence. Empty disables the sub-collector
+  pack_destination:
+    description: Directory your CI's `npm pack`, `pnpm pack` or `yarn pack` writes its archives to, relative to the directory the pack runs in. Setting it enables npm-packed-entrypoints, pnpm-packed-entrypoints and yarn-packed-entrypoints; pack into a new, empty directory each time. A --pack-destination, --out or --filename flag on the command takes precedence. Empty disables them
     default: ""
 
 example_component_json: |

@@ -44,7 +44,7 @@ with:
 
 ### Packed entry points
 
-`packed-entrypoints-exist` reads what the `nodejs` collector's `npm-packed-entrypoints`, `pnpm-packed-entrypoints` and `yarn-packed-entrypoints` sub-collectors found inside each archive a CI `npm pack`, `pnpm pack` or `yarn pack` wrote. Each is off until its destination input (`npm_pack_destination`, `pnpm_pack_destination`, `yarn_pack_destination`) is set; see [Inspecting packed packages](https://github.com/earthly/lunar-lib/tree/main/collectors/nodejs#inspecting-packed-packages).
+`packed-entrypoints-exist` reads what the `nodejs` collector's `npm-packed-entrypoints`, `pnpm-packed-entrypoints` and `yarn-packed-entrypoints` sub-collectors found inside each archive a CI `npm pack`, `pnpm pack` or `yarn pack` wrote. They're off until the collector's `pack_destination` input is set; see [Inspecting packed packages](https://github.com/earthly/lunar-lib/tree/main/collectors/nodejs#inspecting-packed-packages).
 
 | What CI recorded | Result |
 |------------------|--------|
