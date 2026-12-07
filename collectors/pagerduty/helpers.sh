@@ -277,29 +277,21 @@ finish_unresolved() {
 
 # pd_get <path> — GET a PagerDuty API path. Echoes the response body on stdout
 # and returns 0 on success; returns 2 on an HTTP 400 and 1 on any other failure.
+# With PD_STATUS_FILE set, a failure's reason ("HTTP 429", "no response (curl
+# exit 28)") is written there: pd_get runs inside $(...), so it can't set a
+# variable for the caller.
 #
-# curl retries the transient failures itself — connection refused, timeouts,
-# 429 and 5xx — with backoff between attempts, and honors a Retry-After header
-# when PagerDuty sends one (its usual response when a burst of requests trips
-# the account-wide rate limit). --retry-all-errors is deliberately NOT used: a
-# 401/403/404 is a definitive answer we don't want to sit and retry. This
-# mirrors the jira collector's jira_validate_ticket.
-#
-# The response code is captured separately so a failure can name the HTTP
-# status (a 429 rate-limit reads very differently from a 403 bad-token or a
-# 404 wrong-service-id when someone is debugging a flaky check).
-#
-# NOTE: a transient failure that outlives every retry still surfaces here as a
-# plain `return 1`, exactly as before — the caller decides what that means.
-# Stopping the caller from recording a bogus `exists:false` on such a failure
-# is a separate, larger change (see the PR description); it is intentionally
-# out of scope here.
+# curl retries connection refused, timeouts, 429 and 5xx itself, 2s apart. It
+# honors only a Retry-After header, and PagerDuty's rate-limit docs list
+# ratelimit-reset instead. --retry-all-errors is deliberately NOT used: a
+# 401/403/404 is a definitive answer we don't want to sit and retry.
+# --no-progress-meter rather than -s, so the log shows each retry.
 pd_get() {
   local path="$1"
-  local body_file http_code status response
+  local body_file http_code status response reason=""
   body_file="$(mktemp)"
   set +e
-  http_code="$(curl -sS \
+  http_code="$(curl --no-progress-meter \
     --retry 3 \
     --retry-delay 2 \
     --retry-max-time 60 \
@@ -316,23 +308,27 @@ pd_get() {
 
   if [ "$status" -ne 0 ]; then
     echo "PagerDuty request to ${path} failed after retries (curl exit ${status})." >&2
-    return 1
-  fi
-  case "$http_code" in
-    2??)
-      if [ -z "$response" ]; then
+    reason="no response (curl exit ${status})"
+  else
+    case "$http_code" in
+      2??)
+        if [ -n "$response" ]; then
+          echo "$response"
+          return 0
+        fi
         echo "PagerDuty request to ${path} returned an empty body (HTTP ${http_code})." >&2
-        return 1
-      fi
-      echo "$response"
-      ;;
-    *)
-      echo "PagerDuty request to ${path} returned HTTP ${http_code}." >&2
-      # 400 is PagerDuty's answer when a schedule is asked for on the wrong API.
-      [ "$http_code" = 400 ] && return 2
-      return 1
-      ;;
-  esac
+        reason="empty response (HTTP ${http_code})"
+        ;;
+      *)
+        echo "PagerDuty request to ${path} returned HTTP ${http_code}." >&2
+        reason="HTTP ${http_code}"
+        ;;
+    esac
+  fi
+  [ -n "${PD_STATUS_FILE:-}" ] && printf '%s' "$reason" > "$PD_STATUS_FILE"
+  # 400 is PagerDuty's answer when a schedule is asked for on the wrong API.
+  [ "$reason" = "HTTP 400" ] && return 2
+  return 1
 }
 
 # pd_get_schedule <id> <target-type> — a schedule from the API its escalation
@@ -375,14 +371,24 @@ collect_pagerduty() {
   fi
 
   # Fetch service.
-  local SERVICE_JSON
+  local SERVICE_JSON REASON
+  PD_STATUS_FILE="$(mktemp)"
   SERVICE_JSON="$(pd_get "/services/${SERVICE_ID}")" || {
+    REASON="$(cat "$PD_STATUS_FILE" 2>/dev/null)" || REASON=""
+    rm -f "$PD_STATUS_FILE"
+    PD_STATUS_FILE=""
     echo "Unable to fetch PagerDuty service ${SERVICE_ID}." >&2
-    # Still record the mapping, so a wrong or deleted ID is traceable to its source.
-    jq -n --arg id "$SERVICE_ID" --arg via "$DISCOVERED_VIA" '{id: $id, discovered_via: $via}' \
+    # Still record the mapping, so a wrong or deleted ID is traceable to its
+    # source. A 404 means the ID is wrong; anything else is a lookup that
+    # failed, so the oncall checks don't read it as missing on-call config.
+    jq -n --arg id "$SERVICE_ID" --arg via "$DISCOVERED_VIA" --arg reason "${REASON:-request failed}" '
+      {id: $id, discovered_via: $via}
+      + (if $reason == "HTTP 404" then {exists: false} else {error: $reason} end)' \
       | lunar collect -j ".oncall.service" -
     return 0
   }
+  rm -f "$PD_STATUS_FILE"
+  PD_STATUS_FILE=""
 
   local SERVICE_NAME SERVICE_STATUS ESCALATION_POLICY_ID
   SERVICE_NAME="$(echo "$SERVICE_JSON" | jq -r '.service.name // empty')"

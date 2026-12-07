@@ -83,6 +83,17 @@ When a collector looks for the component's service and finds none, it writes `.o
 }
 ```
 
+When a collector has the service ID but can't read the service, it records the ID with the reason instead of escalation or schedule data: `exists: false` when the tool has no such service, otherwise `error` (`HTTP 429`, `HTTP 401`, `no response (curl exit 28)`). The `oncall` policy then reports the reason rather than missing configuration:
+
+```json
+{
+  "oncall": {
+    "source": { "tool": "pagerduty", "integration": "api" },
+    "service": { "id": "PXXXXXX", "discovered_via": "meta:pagerduty/service-id", "error": "HTTP 429" }
+  }
+}
+```
+
 Each collector (or sub-collector) records only what it searched, so `.oncall.service_lookup` can sit next to a `.oncall.service` that another one found; `.oncall.service.id` decides whether the component is mapped. `.oncall.source` alone doesn't mean "unmapped": the pagerduty and opsgenie collectors write it before an API call that can fail.
 
 ## Key Policy Paths
@@ -90,6 +101,8 @@ Each collector (or sub-collector) records only what it searched, so `.oncall.ser
 - `.oncall` — Some on-call data was collected. Not proof that on-call is configured: `dr-docs` writes `.oncall.disaster_recovery` on every component it runs on, and an unmapped component gets `.oncall.service_lookup`
 - `.oncall.service.id` — Component mapped to an on-call service
 - `.oncall.service_lookup` — A collector looked for a service mapping and found none (`errors`: it couldn't finish)
+- `.oncall.service.error` — The service is mapped but couldn't be read; its on-call configuration is unknown
+- `.oncall.service.exists` — `false` when the on-call tool has no service with that ID
 - `.oncall.schedule.participants` — Rotation size
 - `.oncall.runbook.exists` — Runbook present
 - `.oncall.sla.defined` — SLA documented

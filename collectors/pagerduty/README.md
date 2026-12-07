@@ -21,7 +21,7 @@ This collector writes to the following Component JSON paths:
 | Path | Type | Description |
 |------|------|-------------|
 | `.oncall.source` | object | Tool and integration metadata |
-| `.oncall.service` | object | PagerDuty service ID, name, status, and `discovered_via`: where the ID came from (see [Service ID discovery](#service-id-discovery)) |
+| `.oncall.service` | object | PagerDuty service ID, name, status, and `discovered_via`: where the ID came from (see [Service ID discovery](#service-id-discovery)). When the service can't be read, only `id` and `discovered_via`, plus `exists: false` if PagerDuty has no such service (HTTP 404) or `error` with the reason otherwise (see [Failed service reads](#failed-service-reads)) |
 | `.oncall.service_lookup` | object | Written when a sub-collector found no service ID: `searched` lists the places it looked, and `errors` any Backstage lookup that didn't complete. The `oncall` policy's `service-mapped` check fails on it, or skips when it has `errors`, unless another sub-collector wrote `.oncall.service` |
 | `.oncall.schedule` | object | On-call schedule: exists flag, participant count, rotation type. A shift-based (v3) schedule counts the users on its rotation events that haven't ended, and its rotation is `unknown` |
 | `.oncall.escalation` | object | Escalation policy: exists flag, level count, policy name |
@@ -75,6 +75,19 @@ The collector resolves the PagerDuty service ID in this order:
 5. **None found** — the collector writes `.oncall.service_lookup` with the places it looked, so the `oncall` policy's `service-mapped` check can fail with that list. A Backstage lookup that failed (an outage, a rejected credential, a response that couldn't be read) goes in `.oncall.service_lookup.errors`, and the check skips instead: an outage isn't reported as a missing mapping.
 
 `.oncall.service.discovered_via` records the source of the ID: `meta:pagerduty/service-id`, `input:service_id`, the Backstage entity it was read from (e.g. `system:default/payment-platform`), or `file:catalog-info.yaml`. When an inherited ID turns out to be wrong, it tells you which entity to fix. It is recorded even when PagerDuty rejects the ID.
+
+### Failed service reads
+
+curl retries a timeout, a refused connection, a 429 and a 5xx three times, 2 seconds apart, and logs each retry. When the service read still fails, the collector records the ID with the reason and exits 0, without escalation or schedule data:
+
+- PagerDuty has no such service (HTTP 404): `"exists": false`. The `oncall` checks fail and point at the ID's source.
+- Anything else, such as a 429 that outlived the retries, a 5xx, a 401 or 403, or no response: `"error"`, e.g. `"HTTP 429"`, `"no response (curl exit 28)"`. The `oncall` checks fail with that reason instead of reporting missing configuration, or skip with the policy's `skip_when_lookup_fails`.
+
+```json
+{"oncall": {"service": {"id": "PXXXXXX", "discovered_via": "meta:pagerduty/service-id", "error": "HTTP 429"}}}
+```
+
+A failed escalation-policy or schedule read is still recorded as `exists: false`.
 
 ### Live Backstage lookup
 
