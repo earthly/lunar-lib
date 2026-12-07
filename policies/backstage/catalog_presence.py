@@ -9,7 +9,10 @@ Failing on it is the right default — the user opted into Backstage enforcement
 With the collector's `catalog_api_fallback`, the namespace can instead hold an
 entity fetched from the Backstage catalog API, recognizable by having no
 `path`. The file checks treat it as no file; every other check evaluates it,
-pointing its failure text at the file Backstage loaded the entity from.
+pointing its failure text at the file Backstage loaded the entity from. A
+fetched entity can also stand in for a catalog file that holds only a Location:
+then `path` stays, the file checks judge the file, and `entity_source:
+"catalog-api"` points the other checks' failure text at the entity's source.
 """
 
 from lunar_policy import variable_or_default
@@ -46,6 +49,15 @@ def fetched_from_catalog(c):
     one go, so once it exists, a missing `path` is final, not pending."""
     data = c.get_value_or_default(".catalog.native.backstage", None)
     return isinstance(data, dict) and data.get("path") is None
+
+
+def entity_fetched(c):
+    """Whether the entity the checks read came from the catalog API: with no
+    catalog file at all, or in place of a file that holds only a Location."""
+    data = c.get_value_or_default(".catalog.native.backstage", None)
+    return isinstance(data, dict) and (
+        data.get("path") is None or data.get("entity_source") == "catalog-api"
+    )
 
 
 def require_catalog_file():
@@ -95,7 +107,7 @@ def _entity_location(c):
 def in_source(c, text):
     """`text` with "catalog-info.yaml" pointing at where a fetched entity is
     defined; unchanged for an entity read from a file."""
-    if "catalog-info.yaml" not in text or not fetched_from_catalog(c):
+    if "catalog-info.yaml" not in text or not entity_fetched(c):
         return text
     location = _entity_location(c)
     entity = f"Backstage entity (defined in {location})" if location else "Backstage entity"

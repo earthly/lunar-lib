@@ -1635,5 +1635,68 @@ class TestFetchedFromCatalog(unittest.TestCase):
         self.assertTrue(message.startswith("spec.owner is not set in catalog-info.yaml. "))
 
 
+
+def fetched_for_location(spec=None, annotations=None, entity_source="catalog-api"):
+    """A catalog file holding only a Location, with the component's entity
+    fetched from the catalog API in its place: `path` and `entity_source`."""
+    data = {
+        "valid": True,
+        "errors": [],
+        "path": "catalog-info.yaml",
+        "apiVersion": "backstage.io/v1alpha1",
+        "kind": "Component",
+        "metadata": {"name": "shop-root", "namespace": "default"},
+        "spec": spec if spec is not None else {},
+        "entities": [{
+            "valid": True, "errors": [], "apiVersion": "backstage.io/v1alpha1",
+            "kind": "Location", "metadata": {"name": "shop-services"},
+            "spec": {"targets": ["./services/cart/catalog-info.yaml"]},
+        }],
+    }
+    if entity_source is not None:
+        data["entity_source"] = entity_source
+    if annotations is not None:
+        data["metadata"]["annotations"] = annotations
+    return finished_node({"catalog": {"native": {"backstage": data}}})
+
+
+class TestFetchedForALocation(unittest.TestCase):
+    """catalog_api_fallback in place of a Location-only catalog file."""
+
+    def test_file_checks_judge_the_file_in_every_mode(self):
+        for skip_mode in ("true", "false"):
+            for require in ("true", "false"):
+                with self.subTest(skip=skip_mode, require=require), policy_vars(
+                    skip_when_no_catalog_info=skip_mode, require_catalog_file=require
+                ):
+                    for check_fn in (check_catalog_info_exists, check_catalog_info_valid):
+                        check = check_fn(fetched_for_location(spec={"owner": "team-a"}))
+                        self.assertFalse(is_skipped(check))
+                        self.assertEqual(check.status, CheckStatus.PASS)
+
+    def test_content_checks_judge_the_entity(self):
+        good = fetched_for_location(
+            spec={"owner": "team-a", "lifecycle": "production", "system": "shop"}
+        )
+        for check_fn in (check_owner_set, check_lifecycle_set, check_system_set):
+            self.assertEqual(check_fn(good).status, CheckStatus.PASS)
+
+    def test_failure_names_the_file_the_entity_is_defined_in(self):
+        check = check_owner_set(fetched_for_location(annotations=LOCATED))
+        self.assertEqual(
+            failures(check),
+            [
+                f"spec.owner is not set in the Backstage entity (defined in {VIEW_URL}). "
+                "Add an owner reference (e.g. `team-payments`, `group:infra`, `user:alice`)."
+            ],
+        )
+
+    def test_without_the_marker_the_entity_reads_as_the_file(self):
+        message = failures(
+            check_owner_set(fetched_for_location(annotations=LOCATED, entity_source=None))
+        )[0]
+        self.assertTrue(message.startswith("spec.owner is not set in catalog-info.yaml. "))
+
+
 if __name__ == "__main__":
     unittest.main()
