@@ -62,6 +62,7 @@ If a future cataloger lands and a clear normalization pattern emerges (e.g. "`.c
 - `.catalog.native.backstage` — namespace present ⇔ a catalog-info.yaml for this component was found, in its own directory or as a monorepo's shared file with an entity pointing at it, or `catalog_api_fallback` fetched its entity from the catalog API (use `Check.exists(...)`)
 - `.catalog.native.backstage.path` — present ⇔ a catalog file was found
 - `.catalog.native.backstage.entity_source` — `catalog-api` ⇔ the primary entity was fetched by `catalog_api_fallback`, with no catalog file or in place of one that holds only Locations
+- `.catalog.native.backstage.refs.entity_ref` — `{name, error}` ⇔ `catalog_api_fallback` couldn't finish looking up the entity for a catalog file that holds only Locations; the Location stays the primary entity
 - `.catalog.native.backstage.valid` — catalog-info.yaml passes lint checks
 - `.catalog.native.backstage.spec.owner` — Owner defined in Backstage
 - `.catalog.native.backstage.spec.lifecycle` — Lifecycle stage in Backstage

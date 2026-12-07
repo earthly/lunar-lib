@@ -50,7 +50,8 @@ collectors:
       handled the same way, except that the file's `path`, `valid`, `errors`
       and `entities[]` stay, the ref must name a Component that isn't defined
       below the component's directory, and anything short of that keeps the
-      Location.
+      Location. A lookup that couldn't finish also records
+      `.refs.entity_ref = {name, error}`.
       When `backstage_url` is configured, it additionally performs a
       referential-integrity check: for each grouping reference declared in the
       file (`spec.domain`, `spec.system`) it queries the Backstage catalog API

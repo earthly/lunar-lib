@@ -1156,14 +1156,27 @@ assert_eq "fallback off: the Location, as before" \
   "$(echo "$BASE" | jq -c '[.kind, .refs.entity.name, has("entity_source")]')" '["Location","shop-services",false]'
 for case in "no ref|" \
             "a ref the catalog doesn't have|{\"backstage/entity-ref\":\"typo-app\"}" \
-            "a 5xx|{\"backstage/entity-ref\":\"five\"}" \
-            "a connection error|{\"backstage/entity-ref\":\"boom\"}" \
-            "an unreadable body|{\"backstage/entity-ref\":\"login\"}" \
             "a ref to another kind|{\"backstage/entity-ref\":\"system:default/annotated-sys\"}" \
             "a child below this component|{\"backstage/entity-ref\":\"child-cart\"}"; do
   assert_eq "${case%%|*}: exactly the fallback-off output" \
     "$(loc_main . "$LOCATION" "${case#*|}")" "$BASE"
 done
+# A lookup that couldn't finish keeps the Location too, and records why.
+for case in "a 5xx|five|HTTP 502" \
+            "a connection error|boom|request failed (curl exit 7)" \
+            "an unreadable body|login|unreadable response"; do
+  IFS='|' read -r label name err <<< "$case"
+  OUT=$(loc_main . "$LOCATION" "{\"backstage/entity-ref\":\"$name\"}")
+  assert_eq "$label: the fallback-off output plus refs.entity_ref" \
+    "$(echo "$OUT" | jq -c 'del(.refs.entity_ref)')" "$(echo "$BASE" | jq -c .)"
+  assert_eq "$label: refs.entity_ref names the ref and the error" \
+    "$(echo "$OUT" | jq -c '.refs.entity_ref')" "{\"name\":\"$name\",\"error\":\"$err\"}"
+done
+assert_eq "a setup error is recorded the same way" \
+  "$(loc_main . "$LOCATION" "$REF" LUNAR_VAR_AUTH_MODE=sigv4 AWS_REGION= AWS_DEFAULT_REGION= | jq -c '.refs.entity_ref')" \
+  '{"name":"component:default/withsys-app","error":"aws_region required for sigv4"}'
+assert_eq "a ref the catalog doesn't have records nothing" \
+  "$(loc_main . "$LOCATION" '{"backstage/entity-ref":"typo-app"}' | jq -c '.refs | has("entity_ref")')" 'false'
 assert_eq "no backstage_url: exactly the fallback-off output" \
   "$(loc_main . "$LOCATION" "$REF" LUNAR_VAR_BACKSTAGE_URL=)" \
   "$(loc_main . "$LOCATION" "$REF" LUNAR_VAR_BACKSTAGE_URL= "$FALLBACK_OFF")"

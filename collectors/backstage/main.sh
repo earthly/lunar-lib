@@ -679,6 +679,7 @@ if { [ "$PARSE_OK" = true ] || [ -n "$FALLBACK_REF" ]; } && [ -n "$BACKSTAGE_URL
   }
 
   ENTITY_FETCHED=false
+  ROOT_ERROR=""
   if [ -n "$FALLBACK_REF" ]; then
     # No catalog file: the fetched entity becomes the result. Only a definitive
     # hit on a readable entity writes anything; a miss, an error or a setup
@@ -695,6 +696,11 @@ if { [ "$PARSE_OK" = true ] || [ -n "$FALLBACK_REF" ]; } && [ -n "$BACKSTAGE_URL
     # entities the Location registers. Anything else keeps the Location.
     if ! fetch_entity "$ROOT_REF"; then
       echo "Couldn't fetch $ROOT_REF from the Backstage catalog ($FETCH_REASON); judging the Location in $PATH_NORMALIZED." >&2
+      # A lookup that couldn't finish (not a ref the catalog doesn't have) is
+      # recorded, so the policy can tell an outage from missing metadata.
+      if [ "$FETCH_REASON" != "not in the catalog" ]; then
+        ROOT_ERROR=$(jq -cn --arg name "$ROOT_REF" --arg err "$FETCH_REASON" '{name: $name, error: $err}')
+      fi
     elif CHILD=$(child_dir "$(echo "$FETCHED" | jq -r '.metadata.annotations["backstage.io/source-location"] | strings')") \
          && [ -n "$CHILD" ]; then
       echo "$ROOT_REF is defined in $CHILD, below this component, so it's an entity the Location registers, not this component's own; judging the Location." >&2
@@ -719,6 +725,9 @@ if { [ "$PARSE_OK" = true ] || [ -n "$FALLBACK_REF" ]; } && [ -n "$BACKSTAGE_URL
     if [ -n "$ENTITY_KIND" ] && [ -n "$ENTITY_NAME" ]; then
       ENTITY_ENTRY=$(resolve_ref "${ENTITY_KIND,,}" "$ENTITY_NAME")
       REFS=$(echo "$REFS" | jq --arg kind "$ENTITY_KIND" --argjson e "$ENTITY_ENTRY" '. + {entity: ({kind: $kind} + $e)}')
+    fi
+    if [ -n "$ROOT_ERROR" ]; then
+      REFS=$(echo "$REFS" | jq --argjson e "$ROOT_ERROR" '. + {entity_ref: $e}')
     fi
   fi
 

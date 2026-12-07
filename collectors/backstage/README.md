@@ -25,6 +25,7 @@ When a catalog-info file is found, this collector writes to the following Compon
 | `.catalog.native.backstage.entity_source` | string | `catalog-api` when the primary entity was fetched by [`catalog_api_fallback`](#repos-without-a-catalog-file) rather than read from the file. Absent otherwise |
 | `.catalog.native.backstage.refs` | object | Referential-integrity results; written (as an object) only when `backstage_url` is configured |
 | `.catalog.native.backstage.refs.checked` | boolean | `true` whenever `backstage_url` is set — the "referential integrity ran" signal the policy keys off to distinguish *configured* from *not configured* |
+| `.catalog.native.backstage.refs.entity_ref` | object | `{ name, error }` when the lookup of a [Location-only file](#a-catalog-file-that-holds-only-a-location)'s entity couldn't finish. Absent otherwise |
 | `.catalog.native.backstage.refs.entity` | object | The [primary entity](#multiple-entities) itself, looked up in the live catalog: `{ kind, name, exists, ref, annotations }`, or `{ kind, name, error }` on a transient failure |
 | `.catalog.native.backstage.refs.domain` | object | For the declared `spec.domain`: `{ name, exists }` when the lookup resolved (200/404), or `{ name, error }` on a transient failure. Absent when no domain is declared |
 | `.catalog.native.backstage.refs.system` | object | For the declared `spec.system` — same semantics as `refs.domain`, plus `has_domain` (boolean) once the system resolves: whether that System declares a `spec.domain` |
@@ -205,7 +206,7 @@ A `kind: Location` entity only points Backstage at other catalog files, such as 
 - **The file stays the file.** `path`, `valid`, `errors` and `entities[]` describe the Location file, so `catalog-info-exists` and `catalog-info-valid` judge it exactly as before.
 - **Only the explicit ref.** The Location's targets lead to the entities it registers, and its name says nothing about the component, so neither is used. The ref must name a Component; a bare name resolves in the `default` namespace.
 - **Not a child.** A Component whose `backstage.io/source-location` names a directory below the component's own is one the Location registers, so it is refused.
-- **Otherwise nothing changes.** With no ref, a miss, a failed lookup, a refused entity, a file that also declares another kind, a file with lint errors, or the input off, the collector writes exactly what it did before, and the reason goes to stderr.
+- **Otherwise the Location stays.** With no ref, a miss, a refused entity, a file that also declares another kind, a file with lint errors, or the input off, the collector writes exactly what it did before, and the reason goes to stderr. A lookup that couldn't finish (an error status, a timeout, a rejected credential or an unreadable reply) also keeps the Location, and records `.refs.entity_ref = { name, error }` so the policy's `skip_when_lookup_fails` can tell an outage from missing metadata.
 - **Check the ref the cataloger writes.** The [Backstage cataloger](../../catalogers/backstage/README.md#entity-ref-meta) keys components by `component_id_annotation`, and a repo's own Component and the services its Location registers can share that value. When they do, pin the ref in `lunar-config.yml` `meta`, which overrides catalogers.
 
 ### Lookup Endpoint (`ref_lookup`)

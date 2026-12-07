@@ -41,6 +41,36 @@ def skip_if_no_catalog(c):
     """
     if skip_when_no_catalog_info() and not c.exists(".catalog.native.backstage"):
         c.skip(SKIP_REASON)
+    if skip_when_lookup_fails():
+        reason = lookup_failure(c)
+        if reason:
+            c.skip(f"{reason} (skip_when_lookup_fails is set)")
+
+
+def skip_when_lookup_fails():
+    """Whether a failed lookup of a Location-only file's entity skips the
+    checks that judge the entity instead of failing them on the Location."""
+    return (
+        variable_or_default("skip_when_lookup_fails", "false").strip().lower()
+        == "true"
+    )
+
+
+def lookup_failure(c):
+    """Why the entity a Location-only catalog file stands in for couldn't be
+    fetched (a Backstage error, never a ref the catalog doesn't have), or None."""
+    data = c.get_value_or_default(".catalog.native.backstage", None)
+    if not isinstance(data, dict):
+        return None
+    refs = data.get("refs")
+    entry = refs.get("entity_ref") if isinstance(refs, dict) else None
+    if not isinstance(entry, dict) or not isinstance(entry.get("error"), str) or not entry["error"]:
+        return None
+    return (
+        f"Couldn't look up {entry.get('name') or 'this component'} in Backstage "
+        f"({entry['error']}), so the Location in {data.get('path') or 'catalog-info.yaml'} "
+        "was judged instead."
+    )
 
 
 def fetched_from_catalog(c):
@@ -118,7 +148,8 @@ def in_source(c, text):
 
 
 def fail(c, message):
-    c.fail(in_source(c, message))
+    reason = lookup_failure(c)
+    c.fail(in_source(c, message) + (f" {reason}" if reason else ""))
 
 
 def skip(c, reason):

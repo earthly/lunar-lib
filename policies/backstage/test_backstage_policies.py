@@ -1698,5 +1698,70 @@ class TestFetchedForALocation(unittest.TestCase):
         self.assertTrue(message.startswith("spec.owner is not set in catalog-info.yaml. "))
 
 
+
+def location_lookup_failed(entity_ref=None, spec=None):
+    """A Location-only catalog file whose entity lookup couldn't finish: the
+    Location stays, and `refs.entity_ref` records why."""
+    refs = {"checked": True, "entity": {"kind": "Location", "name": "shop-services", "exists": True}}
+    if entity_ref is not None:
+        refs["entity_ref"] = entity_ref
+    data = {
+        "valid": True, "errors": [], "path": "catalog-info.yaml",
+        "apiVersion": "backstage.io/v1alpha1", "kind": "Location",
+        "metadata": {"name": "shop-services"},
+        "spec": spec if spec is not None else {"targets": ["./services/cart/catalog-info.yaml"]},
+        "entities": [{"valid": True, "errors": [], "kind": "Location", "metadata": {"name": "shop-services"}}],
+        "refs": refs,
+    }
+    return finished_node({"catalog": {"native": {"backstage": data}}})
+
+
+LOOKUP_ERROR = {"name": "component:default/shop-root", "error": "HTTP 503"}
+LOOKUP_REASON = (
+    "Couldn't look up component:default/shop-root in Backstage (HTTP 503), "
+    "so the Location in catalog-info.yaml was judged instead."
+)
+OWNER_FAIL = (
+    "spec.owner is not set in catalog-info.yaml. Add an owner reference "
+    "(e.g. `team-payments`, `group:infra`, `user:alice`)."
+)
+
+
+class TestSkipWhenLookupFails(unittest.TestCase):
+    """A Location-only file whose entity the collector couldn't fetch."""
+
+    def test_default_fails_and_names_the_error(self):
+        check = check_owner_set(location_lookup_failed(LOOKUP_ERROR))
+        self.assertEqual(failures(check), [f"{OWNER_FAIL} {LOOKUP_REASON}"])
+
+    def test_opt_in_skips_the_entity_checks(self):
+        node = location_lookup_failed(LOOKUP_ERROR)
+        with policy_vars(skip_when_lookup_fails="true", allowed_types="service"):
+            for check_fn in (check_owner_set, check_lifecycle_set, check_system_set, check_allowed_types):
+                check = check_fn(node)
+                self.assertTrue(is_skipped(check), check_fn)
+                self.assertEqual(
+                    skip_reason(check), f"{LOOKUP_REASON} (skip_when_lookup_fails is set)"
+                )
+
+    def test_opt_in_leaves_the_file_checks_alone(self):
+        with policy_vars(skip_when_lookup_fails="true"):
+            for check_fn in (check_catalog_info_exists, check_catalog_info_valid):
+                check = check_fn(location_lookup_failed(LOOKUP_ERROR))
+                self.assertFalse(is_skipped(check))
+                self.assertEqual(check.status, CheckStatus.PASS)
+
+    def test_no_recorded_error_means_no_change(self):
+        for entity_ref in (None, {"name": "component:default/shop-root", "exists": False}, {"name": "x", "error": ""}):
+            with self.subTest(entity_ref=entity_ref), policy_vars(skip_when_lookup_fails="true"):
+                check = check_owner_set(location_lookup_failed(entity_ref))
+                self.assertFalse(is_skipped(check))
+                self.assertEqual(failures(check), [OWNER_FAIL])
+
+    def test_a_passing_check_still_passes_by_default(self):
+        check = check_owner_set(location_lookup_failed(LOOKUP_ERROR, spec={"owner": "team-a"}))
+        self.assertEqual(check.status, CheckStatus.PASS)
+
+
 if __name__ == "__main__":
     unittest.main()
