@@ -78,7 +78,7 @@ The collector resolves the PagerDuty service ID in this order:
 
 ### Failed service reads
 
-curl retries a timeout, a refused connection, a 429 and a 5xx three times, 2 seconds apart, and logs each retry. When the service read still fails, the collector records the ID with the reason and exits 0, without escalation or schedule data:
+curl retries a timeout, a refused connection, a 429 and a 500, 502, 503 or 504 three times, 2 seconds apart, and logs each retry. When the service read still fails, the collector records the ID with the reason and exits 0, without escalation or schedule data:
 
 - PagerDuty has no such service (HTTP 404): `"exists": false`. The `oncall` checks fail and point at the ID's source.
 - Anything else, such as a 429 that outlived the retries, a 5xx, a 401 or 403, or no response: `"error"`, e.g. `"HTTP 429"`, `"no response (curl exit 28)"`. The `oncall` checks fail with that reason instead of reporting missing configuration, or skip with the policy's `skip_when_lookup_fails`.

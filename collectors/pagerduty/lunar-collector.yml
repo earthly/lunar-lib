@@ -41,6 +41,8 @@ collectors:
       .oncall.native.pagerduty. When none of those sources maps the component,
       writes .oncall.service_lookup with the places it looked instead, and the
       `from-backstage-collector` sub-collector, if included, looks in the live catalog.
+      When the service can't be read, records the ID with the reason
+      (.oncall.service.error, or exists: false on a 404) and nothing else.
     mainBash: oncall.sh
     hook:
       type: code
