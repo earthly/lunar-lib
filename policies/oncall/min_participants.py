@@ -1,5 +1,7 @@
 from lunar_policy import Check, variable_or_default
 
+from lookup import explain_missing
+
 
 def main(node=None):
     c = Check("min-participants", "On-call rotation has enough participants", node=node)
@@ -8,6 +10,8 @@ def main(node=None):
 
         participants_node = c.get_node(".oncall.schedule.participants")
         if not participants_node.exists():
+            if explain_missing(c, "Whether its rotation has enough participants"):
+                return c
             c.fail(
                 f"On-call rotation has no participants configured; at least "
                 f"{min_required} required. Add people to your rotation to "

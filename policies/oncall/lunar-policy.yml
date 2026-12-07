@@ -68,6 +68,17 @@ inputs:
   min_participants:
     description: Minimum number of on-call rotation participants required
     default: "2"
+  skip_when_lookup_fails:
+    description: |
+      Skip `schedule-configured`, `escalation-defined` and `min-participants`
+      instead of failing them when the collector couldn't look up the
+      component's on-call service: `.oncall.service.error`, or
+      `.oncall.service_lookup.errors` with no service found (a rate limit that
+      outlived the retries, an outage, a rejected key). Either way the check
+      names the reason. With the default (`"false"`) it fails. A service ID the
+      tool doesn't know (`.oncall.service.exists: false`) and missing on-call
+      configuration fail in both modes.
+    default: "false"
 
 example_component_json: |
   {

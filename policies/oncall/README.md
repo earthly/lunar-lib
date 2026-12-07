@@ -29,6 +29,8 @@ This policy reads from the following Component JSON paths:
 |------|------|-------------|
 | `.oncall.service.id` | string | `pagerduty`, `opsgenie`, or `datadog` collector (or any oncall-category collector) |
 | `.oncall.service_lookup` | object | `pagerduty` collector, when it looked for a service and found none |
+| `.oncall.service.error` | string | `pagerduty` collector, when it couldn't read the mapped service |
+| `.oncall.service.exists` | boolean | `pagerduty` collector: `false` when PagerDuty has no service with that ID |
 | `.oncall.schedule.exists` | boolean | `pagerduty`, `opsgenie`, or `datadog` collector (or any oncall-category collector) |
 | `.oncall.schedule.participants` | number | `pagerduty`, `opsgenie`, or `datadog` collector |
 | `.oncall.escalation.exists` | boolean | `pagerduty`, `opsgenie`, or `datadog` collector |
@@ -51,6 +53,7 @@ policies:
       - min-participants
     # with:
     #   min_participants: "3"
+    #   skip_when_lookup_fails: "true"
 ```
 
 ## Examples
@@ -94,7 +97,26 @@ policies:
 
 **Failure message (`service-mapped`):** `"No PagerDuty service is mapped to this component (looked in: meta:pagerduty/service-id, input:service_id, file:catalog-info.yaml, component:default/checkout, system:default/payment-platform). Annotate its Backstage Component, System or Domain with pagerduty.com/service-id, or set the pagerduty/service-id meta or the collector's service_id input."`
 
-`service-mapped` passes whenever a collector wrote `.oncall.service.id`, even next to a `.oncall.service_lookup` another one wrote. It skips when no collector looked for a service, and when `.oncall.service_lookup.errors` says a lookup couldn't complete (e.g. Backstage was unreachable). The other checks still fail on the missing data.
+`service-mapped` passes whenever a collector wrote `.oncall.service.id`, even next to a `.oncall.service_lookup` another one wrote. It skips when no collector looked for a service, and when `.oncall.service_lookup.errors` says a lookup couldn't complete (e.g. Backstage was unreachable). The other checks report that lookup failure instead of missing configuration (see below).
+
+### Lookup failures
+
+When the collector has the service ID but can't read the service, it writes `.oncall.service.error` instead of escalation and schedule data:
+
+```json
+{
+  "oncall": {
+    "source": { "tool": "pagerduty", "integration": "api" },
+    "service": { "id": "PXXXXXX", "discovered_via": "meta:pagerduty/service-id", "error": "HTTP 429" }
+  }
+}
+```
+
+**Failure message (`escalation-defined`):** `"Couldn't read PagerDuty service PXXXXXX: HTTP 429. Whether it has an escalation policy is unknown, not missing."`
+
+`schedule-configured` and `min-participants` fail the same way, as they do when `.oncall.service_lookup.errors` shows a lookup failed before any service was found. Set `skip_when_lookup_fails: "true"` to skip these three checks instead, with the same reason: for example during a rollout, so a rate limit or an outage doesn't hold up pull requests. A skip is never a pass.
+
+These fail in both modes: data that is present, such as `"exists": false` or `0` participants, even next to an `error` from another run; a missing `.oncall`; and a service ID PagerDuty doesn't know (`"exists": false` on `.oncall.service`), which fails with `"PagerDuty has no service PXXXXXX (HTTP 404). Fix the ID in meta:pagerduty/service-id."`
 
 ## Remediation
 
@@ -104,3 +126,4 @@ When this policy fails, you can resolve it by:
 2. **schedule-configured:** Create an on-call schedule in your incident-management tool (PagerDuty, OpsGenie, Datadog On-Call, etc.) for the service and assign team members
 3. **escalation-defined:** Create an escalation policy in your incident-management tool with at least one level
 4. **min-participants:** Add more team members to the on-call rotation (default minimum is 2)
+5. **A lookup failure** (`Couldn't read …` / `Couldn't find …`): the service's on-call setup couldn't be checked, so there's nothing to fix in it; the next collector run reads it again. Repeated HTTP 429s mean the collector's PagerDuty API key is being rate-limited; HTTP 401 or 403 means the key was rejected

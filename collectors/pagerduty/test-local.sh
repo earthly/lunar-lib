@@ -16,18 +16,23 @@
 #     login -> a 200 HTML login page, notentity -> a 200 JSON body that isn't
 #     an entity.
 #   * PagerDuty /services, /escalation_policies, /schedules and /v3/schedules.
-#     PGONE00 -> 404.
+#     PGONE00 -> 404, PRATE00 -> 429, PFIVE00 -> 503, PAUTH00 -> 401,
+#     PDENY00 -> 403, PNULL00 -> an empty 200, PDOWN00 -> curl exit 28.
 # The mock `lunar component get-json` serves $CASE/component.json; the first
 # MOCK_GETJSON_FAIL calls fail and the next MOCK_GETJSON_STALE calls return a
 # blob without the backstage lookup, for the retry cases.
 #
-# Run: ./test-local.sh   (needs bash, jq, yq, python3)
+# The last cases run the real curl against test/pagerduty_server.py on
+# 127.0.0.1 instead, so curl's own 429 retries are exercised.
+#
+# Run: ./test-local.sh   (needs bash, jq, yq, python3, curl)
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 BACKSTAGE_DIR="${BACKSTAGE_DIR:-$SCRIPT_DIR/../backstage}"
 TEST_DIR=$(mktemp -d)
-trap 'rm -rf "$TEST_DIR"' EXIT
+PD_SERVER=""
+trap '[ -n "$PD_SERVER" ] && kill "$PD_SERVER" 2>/dev/null; rm -rf "$TEST_DIR"' EXIT
 MOCK="$TEST_DIR/bin"
 mkdir -p "$MOCK"
 
@@ -59,7 +64,15 @@ case "$url" in
   */services/*)
     sid="${url##*/services/}"
     printf '%s' "$sid" > "$MOCK_DIR/requested_service"
-    [ "$sid" = "PGONE00" ] && pd 404 '{"error":{"message":"Not Found","code":2100}}'
+    case "$sid" in
+      PGONE00) pd 404 '{"error":{"message":"Not Found","code":2100}}' ;;
+      PRATE00) pd 429 '{"error":{"message":"Rate Limit Exceeded","code":2020}}' ;;
+      PFIVE00) pd 503 '{"error":{"message":"Service Unavailable"}}' ;;
+      PAUTH00) pd 401 '{"error":{"message":"Unauthorized","code":2006}}' ;;
+      PDENY00) pd 403 '{"error":{"message":"Access Denied","code":2010}}' ;;
+      PNULL00) pd 200 '' ;;
+      PDOWN00) exit 28 ;;
+    esac
     pd 200 "{\"service\":{\"id\":\"$sid\",\"name\":\"Service $sid\",\"status\":\"active\",\"escalation_policy\":{\"id\":\"PEP0001\"}}}" ;;
   */escalation_policies/PEP0001)
     # A case's MOCK_EP_RULES replaces the escalation rules.
@@ -339,9 +352,31 @@ assert_eq "but is recorded with where it came from" \
 new_case pd-404
 catalog payment-api "" "pagerduty.com/service-id: PGONE00" > "$CASE/catalog-info.yaml"
 run_case oncall.sh "$FILE"
-assert_eq "PagerDuty 404: the mapping is still recorded, with its source" \
-  "$(got service)" '{"id":"PGONE00","discovered_via":"file:catalog-info.yaml"}'
+assert_eq "PagerDuty 404: the mapping is recorded with its source, as a service PagerDuty doesn't have" \
+  "$(got service)" '{"id":"PGONE00","discovered_via":"file:catalog-info.yaml","exists":false}'
 assert_eq "PagerDuty 404: no service_lookup" "$(svc_lookup)" "null"
+
+echo "oncall: a failed service read records why:"
+
+for failed in "PRATE00 HTTP 429" "PFIVE00 HTTP 503" "PAUTH00 HTTP 401" "PDENY00 HTTP 403" \
+              "PNULL00 empty response (HTTP 200)" "PDOWN00 no response (curl exit 28)"; do
+  sid="${failed%% *}"
+  new_case "read-$sid"
+  run_case oncall.sh LUNAR_VAR_SERVICE_ID="$sid"
+  assert_eq "$sid: the ID, its source and the reason, exit 0" \
+    "$(got service) $CASE_EXIT" "$(jq -nc --arg id "$sid" --arg e "${failed#* }" '{id: $id, discovered_via: "input:service_id", error: $e}') 0"
+  assert_eq "$sid: no escalation, schedule or summary" \
+    "$(got escalation) $(got schedule) $(got summary)" "null null null"
+done
+
+new_case read-cron
+run_case oncall.sh "$CRON" LUNAR_VAR_SERVICE_ID=PRATE00
+assert_eq "oncall-cron records the reason too" "$(got service | jq -c '{id, error}')" '{"id":"PRATE00","error":"HTTP 429"}'
+
+new_case read-ok
+run_case oncall.sh LUNAR_VAR_SERVICE_ID=PABC123
+assert_eq "a read that succeeds records neither error nor exists" \
+  "$(got service | jq -c 'keys')" '["discovered_via","id","name","status"]'
 
 new_case bad-mode
 catalog payment-api "" "pagerduty.com/service-id: PABC123" > "$CASE/catalog-info.yaml"
@@ -693,6 +728,39 @@ for mode in by-name by-query; do
   run_case from-backstage-collector.sh LUNAR_VAR_BACKSTAGE_DISCOVERY=true
   assert_eq "[$mode] inherited from the System's Domain" "$(queried) $(via)" "PDOM001 domain:default/finance"
 done
+
+echo "oncall: the real curl against a local PagerDuty stand-in:"
+
+: > "$TEST_DIR/pd-requests"
+python3 "$SCRIPT_DIR/test/pagerduty_server.py" "$TEST_DIR/pd-port" "$TEST_DIR/pd-requests" &
+PD_SERVER=$!
+for _ in $(seq 1 50); do [ -s "$TEST_DIR/pd-port" ] && break; sleep 0.1; done
+REAL="$TEST_DIR/realbin"
+mkdir -p "$REAL"
+ln -s "$MOCK/lunar" "$REAL/lunar"
+
+# run_real_case <service-id> — oncall.sh with the real curl, sleep and the stand-in.
+run_real_case() {
+  CASE_EXIT=0
+  ( cd "$CASE" && env -i PATH="$REAL:$PATH" MOCK_DIR="$CASE" TMPDIR="$CASE" \
+      LUNAR_COMPONENT_ID=github.com/acme/svc LUNAR_SECRET_PAGERDUTY_API_KEY=pd-test-key \
+      LUNAR_VAR_PAGERDUTY_BASE_URL="http://127.0.0.1:$(cat "$TEST_DIR/pd-port")" \
+      LUNAR_VAR_SERVICE_ID="$1" bash "$SCRIPT_DIR/oncall.sh" ) > "$CASE/stdout" 2> "$CASE/stderr" || CASE_EXIT=$?
+}
+requests() { grep -c -- "$1" "$TEST_DIR/pd-requests" || true; }
+retries_logged() { grep -c -E 'retr(y|ies) left' "$CASE/stderr" || true; }
+
+new_case real-transient-429
+run_real_case PFLAKY1
+assert_eq "transient 429: curl's retries recover the full record" \
+  "$(got service | jq -c '{id, name, error}') $(got schedule | jq -c .participants)" '{"id":"PFLAKY1","name":"Service PFLAKY1","error":null} 2'
+assert_eq "transient 429: 3 service requests, 2 retries in the log" "$(requests /services/PFLAKY1) $(retries_logged)" "3 2"
+
+new_case real-exhausted-429
+run_real_case PLIMIT1
+assert_eq "exhausted 429: the ID and the reason, nothing else, exit 0" \
+  "$(got service) $(got escalation) $CASE_EXIT" '{"id":"PLIMIT1","discovered_via":"input:service_id","error":"HTTP 429"} null 0'
+assert_eq "exhausted 429: 4 service requests, 3 retries in the log" "$(requests /services/PLIMIT1) $(retries_logged)" "4 3"
 
 echo
 if [ "$FAILS" -eq 0 ]; then
