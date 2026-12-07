@@ -280,6 +280,15 @@ inputs:
       in Backstage, and Backstage validated it on ingestion. Has no effect
       without the fallback.
     default: "true"
+  skip_when_lookup_fails:
+    description: |
+      For a catalog-info.yaml that holds only a Location, whose entity the
+      collector's `catalog_api_fallback` couldn't fetch because Backstage
+      failed (an error status, a timeout, a rejected credential or an
+      unreadable reply): `"true"` skips the checks that judge the entity
+      instead of failing them on the Location. Off by default, they fail and
+      name the error. A ref the catalog doesn't have still fails.
+    default: "false"
   required_annotations:
     description: |
       Annotation keys that must be present (and non-empty) in

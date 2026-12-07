@@ -9,6 +9,8 @@
 #      This is the path the alpine CI unit tests can't reach (no yq there).
 #   2. The optional referential-integrity feature.
 #   3. Monorepo subdirectory components reading a shared ancestor file.
+#   4. catalog_api_fallback, with no catalog file and with one that holds
+#      only a Location.
 #
 # The mock curl returns an HTTP status keyed off the requested entity name:
 #   typo*  -> 404 (definitive miss)      five -> 502 (transient 5xx)
@@ -90,6 +92,16 @@ mock_entity() {
       withsys*)
         printf '{"apiVersion":"backstage.io/v1alpha1","kind":"Component","metadata":{"name":"%s","namespace":"%s","annotations":{"backstage.io/view-url":"https://git.example.com/catalog/%s.yaml","pagerduty.com/service-id":"PFB0001"}},"spec":{"type":"service","owner":"team-fb","lifecycle":"production","system":"annotated-sys"},"relations":[{"type":"ownedBy","targetRef":"group:default/team-fb"}],"status":{"items":[]}}' \
           "$ename" "$ns" "$ename"
+        return ;;
+      # child* -> defined in services/<name>/ of github.com/acme/shop, the repo
+      # the Location-only tests run in; rootsrc* -> sourced from its root.
+      child*)
+        printf '{"apiVersion":"backstage.io/v1alpha1","kind":"Component","metadata":{"name":"%s","namespace":"%s","annotations":{"backstage.io/source-location":"url:https://github.com/acme/shop/tree/main/services/%s/"}},"spec":{"type":"service","owner":"team-child"}}' \
+          "$ename" "$ns" "$ename"
+        return ;;
+      rootsrc*)
+        printf '{"apiVersion":"backstage.io/v1alpha1","kind":"Component","metadata":{"name":"%s","namespace":"%s","annotations":{"backstage.io/source-location":"url:https://github.com/acme/shop/"}},"spec":{"type":"service","owner":"team-root"}}' \
+          "$ename" "$ns"
         return ;;
     esac
   fi
@@ -1073,6 +1085,145 @@ assert_eq "a parent file that describes this directory wins" \
   "$(mono_main services/payments "${LOOKUP_ON[@]}" LUNAR_VAR_BACKSTAGE_URL=http://fake:7007 \
      LUNAR_VAR_CATALOG_API_FALLBACK=true LUNAR_COMPONENT_META="$REF" 2>/dev/null | jq -c '.path')" \
   '"../../catalog-info.yaml"'
+
+assert_eq "the no-file fallback marks its entity as fetched" \
+  "$(run_fallback "$REF" | jq -c '.entity_source')" '"catalog-api"'
+
+echo "Location-only catalog file tests:"
+
+LOCREPO="$TEST_DIR/repos/shop"
+# loc_main <subdir> <catalog-info.yaml> <meta-json> [KEY=VALUE ...] — main.sh
+# from $LOCREPO/<subdir> (. for the root) with that catalog file, component id
+# github.com/acme/shop[/<subdir>], catalog_api_fallback on and backstage_url set
+# unless overridden. Emits the collected object.
+loc_main() {
+  local sub="$1" content="$2" meta="$3" id="github.com/acme/shop"
+  shift 3
+  rm -rf "$LOCREPO"
+  mkdir -p "$LOCREPO/$sub"
+  echo "gitdir: $TEST_DIR/no-such-gitdir" > "$LOCREPO/.git"
+  printf '%s\n' "$content" > "$LOCREPO/$sub/catalog-info.yaml"
+  [ "$sub" = . ] || id="$id/$sub"
+  : > "$CURL_LOG"
+  ( cd "$LOCREPO/$sub" \
+    && env PATH="$MOCK:$PATH" \
+       LUNAR_VAR_PATHS="catalog-info.yaml,catalog-info.yml" \
+       LUNAR_VAR_BACKSTAGE_URL="http://fake:7007" \
+       LUNAR_VAR_CATALOG_API_FALLBACK=true \
+       LUNAR_SECRET_BACKSTAGE_TOKEN=test-token \
+       LUNAR_COMPONENT_ID="$id" \
+       LUNAR_COMPONENT_META="$meta" \
+       "$@" \
+       bash "$SCRIPT_DIR/main.sh" 2>"$TEST_DIR/loc.err" )
+}
+FALLBACK_OFF=LUNAR_VAR_CATALOG_API_FALLBACK=
+
+LOCATION='apiVersion: backstage.io/v1alpha1
+kind: Location
+metadata:
+  name: shop-services
+spec:
+  targets:
+    - ./services/cart/catalog-info.yaml
+    - ./services/checkout/catalog-info.yaml'
+
+OUT=$(loc_main . "$LOCATION" "$REF")
+assert_eq "the ref's Component replaces the Location" \
+  "$(echo "$OUT" | jq -c '[.kind, .metadata.name, .spec.owner, .entity_source]')" \
+  '["Component","withsys-app","team-fb","catalog-api"]'
+assert_eq "the file's path, valid, errors and entities[] stay" \
+  "$(echo "$OUT" | jq -c '[.path, .valid, .errors, [.entities[].kind], has("relations")]')" \
+  '["catalog-info.yaml",true,[],["Location"],false]'
+assert_eq "refs.entity is the Component, and the hops run off its spec" \
+  "$(echo "$OUT" | jq -c '.refs | [.entity.ref, .entity.annotations["pagerduty.com/service-id"], .system.exists, .system_domain.via_system]')" \
+  '["component:default/withsys-app","PFB0001",true,"annotated-sys"]'
+assert_eq "the Location itself isn't looked up" "$(grep -c '/by-name/location/' "$CURL_LOG")" '0'
+assert_eq "and the log says why" \
+  "$(grep -c 'catalog-info.yaml holds only a Location; judging component:default/withsys-app' "$TEST_DIR/loc.err")" '1'
+assert_eq "by-query writes the same" \
+  "$(loc_main . "$LOCATION" "$REF" LUNAR_VAR_REF_LOOKUP=by-query | jq -cS .)" "$(echo "$OUT" | jq -cS .)"
+assert_eq "a Component sourced from the repo root is accepted" \
+  "$(loc_main . "$LOCATION" '{"backstage/entity-ref":"rootsrc-app"}' | jq -c '[.metadata.name, .spec.owner]')" \
+  '["rootsrc-app","team-root"]'
+NS_LOCATION="${LOCATION/name: shop-services/name: shop-services
+  namespace: platform}"
+loc_main . "$NS_LOCATION" '{"backstage/entity-ref":"withsys-app"}' > /dev/null
+assert_eq "a bare ref resolves in the default namespace, not the Location's" \
+  "$(grep -c '/by-name/component/default/withsys-app' "$CURL_LOG")" '1'
+
+BASE=$(loc_main . "$LOCATION" "$REF" "$FALLBACK_OFF")
+assert_eq "fallback off: the Location, as before" \
+  "$(echo "$BASE" | jq -c '[.kind, .refs.entity.name, has("entity_source")]')" '["Location","shop-services",false]'
+for case in "no ref|" \
+            "a ref the catalog doesn't have|{\"backstage/entity-ref\":\"typo-app\"}" \
+            "a ref to another kind|{\"backstage/entity-ref\":\"system:default/annotated-sys\"}" \
+            "a child below this component|{\"backstage/entity-ref\":\"child-cart\"}"; do
+  assert_eq "${case%%|*}: exactly the fallback-off output" \
+    "$(loc_main . "$LOCATION" "${case#*|}")" "$BASE"
+done
+# A lookup that couldn't finish keeps the Location too, and records why.
+for case in "a 5xx|five|HTTP 502" \
+            "a connection error|boom|request failed (curl exit 7)" \
+            "an unreadable body|login|unreadable response"; do
+  IFS='|' read -r label name err <<< "$case"
+  OUT=$(loc_main . "$LOCATION" "{\"backstage/entity-ref\":\"$name\"}")
+  assert_eq "$label: the fallback-off output plus refs.entity_ref" \
+    "$(echo "$OUT" | jq -c 'del(.refs.entity_ref)')" "$(echo "$BASE" | jq -c .)"
+  assert_eq "$label: refs.entity_ref names the ref and the error" \
+    "$(echo "$OUT" | jq -c '.refs.entity_ref')" "{\"name\":\"$name\",\"error\":\"$err\"}"
+done
+assert_eq "a setup error is recorded the same way" \
+  "$(loc_main . "$LOCATION" "$REF" LUNAR_VAR_AUTH_MODE=sigv4 AWS_REGION= AWS_DEFAULT_REGION= | jq -c '.refs.entity_ref')" \
+  '{"name":"component:default/withsys-app","error":"aws_region required for sigv4"}'
+assert_eq "a ref the catalog doesn't have records nothing" \
+  "$(loc_main . "$LOCATION" '{"backstage/entity-ref":"typo-app"}' | jq -c '.refs | has("entity_ref")')" 'false'
+assert_eq "no backstage_url: exactly the fallback-off output" \
+  "$(loc_main . "$LOCATION" "$REF" LUNAR_VAR_BACKSTAGE_URL=)" \
+  "$(loc_main . "$LOCATION" "$REF" LUNAR_VAR_BACKSTAGE_URL= "$FALLBACK_OFF")"
+loc_main . "$LOCATION" '{"backstage/entity-ref":"system:default/annotated-sys"}' > /dev/null
+assert_eq "a ref to another kind isn't looked up" "$(grep -c '/by-name/system/' "$CURL_LOG")" '0'
+loc_main . "$LOCATION" '{"backstage/entity-ref":"child-cart"}' > /dev/null
+assert_eq "a child says where it is defined" \
+  "$(grep -c 'child-cart is defined in services/child-cart, below this component' "$TEST_DIR/loc.err")" '1'
+assert_eq "in a subdirectory component, an entity below it is a child" \
+  "$(loc_main services "$LOCATION" '{"backstage/entity-ref":"child-cart"}' | jq -c '.kind')" '"Location"'
+assert_eq "and one beside it is not" \
+  "$(loc_main services/api "$LOCATION" '{"backstage/entity-ref":"child-cart"}' | jq -c '.metadata.name')" '"child-cart"'
+
+INVALID="${LOCATION/name: shop-services/name: shop-services
+  tags: [Not/Valid]}"
+assert_eq "an invalid Location: exactly the fallback-off output" \
+  "$(loc_main . "$INVALID" "$REF")" "$(loc_main . "$INVALID" "$REF" "$FALLBACK_OFF")"
+assert_eq "and no lookup of the ref" "$(grep -c '/by-name/component/' "$CURL_LOG")" '0'
+MALFORMED='kind: Location
+spec: [unclosed'
+assert_eq "malformed YAML: exactly the fallback-off output" \
+  "$(loc_main . "$MALFORMED" "$REF")" "$(loc_main . "$MALFORMED" "$REF" "$FALLBACK_OFF")"
+WITH_API="$LOCATION
+---
+apiVersion: backstage.io/v1alpha1
+kind: API
+metadata:
+  name: shop-api
+spec:
+  type: openapi"
+assert_eq "a Location next to another kind: exactly the fallback-off output" \
+  "$(loc_main . "$WITH_API" "$REF")" "$(loc_main . "$WITH_API" "$REF" "$FALLBACK_OFF")"
+WITH_COMPONENT="$LOCATION
+---
+apiVersion: backstage.io/v1alpha1
+kind: Component
+metadata:
+  name: shop-root
+spec:
+  owner: team-file"
+assert_eq "a Location next to a Component: the file's Component wins" \
+  "$(loc_main . "$WITH_COMPONENT" "$REF")" "$(loc_main . "$WITH_COMPONENT" "$REF" "$FALLBACK_OFF")"
+loc_main . "$WITH_COMPONENT" "$REF" > /dev/null
+assert_eq "and a ref that names something else is logged" \
+  "$(grep -c 'describes component:default/shop-root, but backstage/entity-ref is component:default/withsys-app; the file wins' "$TEST_DIR/loc.err")" '1'
+loc_main . "$WITH_COMPONENT" '{"backstage/entity-ref":"Component:Default/Shop-Root"}' > /dev/null
+assert_eq "but a ref that names the file's Component is not" "$(grep -c 'the file wins' "$TEST_DIR/loc.err")" '0'
 
 if [ "$FAILS" -eq 0 ]; then
   echo "All referential-integrity and auth-mode tests passed."

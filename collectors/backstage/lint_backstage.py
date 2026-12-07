@@ -256,6 +256,21 @@ def entity_dirs(entity, repo, match=MATCH_ALL):
     return {d for d in dirs if d}
 
 
+def child_dir(url, repo, component_dir=""):
+    """Directory of `repo` that `url` names when it lies below `component_dir`
+    ("" for the repo root), else None.
+
+    main.sh refuses an entity fetched for a Location-only catalog file when its
+    `backstage.io/source-location` is one: an entity defined there is one the
+    Location registers, not the component itself.
+    """
+    found = repo_dir(url, repo)
+    base = component_dir.strip("/")
+    if not found or (base and not found.startswith(base + "/")):
+        return None
+    return found
+
+
 def _entity_label(entity, index):
     """Human locator for one entity within a multi-document file.
 
