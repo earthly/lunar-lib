@@ -1,0 +1,23 @@
+VERSION 0.8
+
+# Semgrep CE on the shared base image (which already ships git, jq and yq).
+# Only the engine is baked in: Semgrep-maintained rules may not be
+# redistributed, so semgrep.auto fetches the ruleset its config names.
+image:
+    FROM --pass-args ../../+base-image
+    # renovate: datasource=pypi depName=semgrep
+    ARG SEMGREP_VERSION=1.188.0
+    RUN pip install --no-cache-dir --break-system-packages "semgrep==${SEMGREP_VERSION}" && \
+        semgrep --version
+    ARG VERSION=main
+    SAVE IMAGE --push earthly/lunar-lib:semgrep-$VERSION
+
+# auto.sh against throwaway git repos, with real Semgrep and a stubbed lunar.
+# The rules in test/rules/ are written for these tests, not copied from the
+# Semgrep Registry.
+test:
+    FROM --pass-args +image
+    WORKDIR /workspace
+    COPY auto.sh auto.py .
+    COPY --dir test .
+    RUN ./test/run.sh

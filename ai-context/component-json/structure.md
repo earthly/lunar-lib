@@ -79,6 +79,7 @@ This table lists important sub-objects within each category. For full details, s
 | **[`.sast`](cat-sast.md)** | **Static Application Security Testing** |
 | `.sast.findings` | Finding counts by severity |
 | `.sast.issues[]` | Issue details (`severity`, `rule`, `file`, `line`, `message`) |
+| `.sast.scan` | The latest scan attempt at this commit: `status`, `git_sha`, `ruleset`, `coverage` (gaps, exclusions, suppressions) |
 | **[`.secrets`](cat-secrets.md)** | **Secret/credential scanning** |
 | `.secrets.findings` | Finding counts (`total`) |
 | `.secrets.clean` | Boolean — no secrets detected |

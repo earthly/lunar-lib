@@ -99,6 +99,7 @@ test:
     BUILD ./collectors/java+test
     BUILD --pass-args ./collectors/nodejs+test
     BUILD --pass-args ./collectors/pagerduty+test
+    BUILD --pass-args ./collectors/semgrep+test
     BUILD ./collectors/k8s+test
     BUILD ./collectors/istio+test
     BUILD ./collectors/datadog+test
@@ -139,6 +140,7 @@ test:
     BUILD ./policies/ticket+test
     BUILD ./policies/sonarqube+test
     BUILD ./policies/code-quality+test
+    BUILD ./policies/sast+test
 
 lint:
     FROM python:3.12-alpine
@@ -195,6 +197,7 @@ all:
     BUILD --pass-args ./collectors/ruby+image
     BUILD --pass-args ./collectors/elixir+image
     BUILD --pass-args ./collectors/checkov+image
+    BUILD --pass-args ./collectors/semgrep+image
     BUILD --pass-args ./catalogers/github-org+image
     BUILD --pass-args ./catalogers/moon+image
     BUILD --pass-args ./policies/dependencies+image

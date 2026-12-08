@@ -1,12 +1,10 @@
 # Semgrep Collector
 
-Detects Semgrep security scans and collects findings data from GitHub App or CLI integrations.
+Runs Semgrep CE on each commit, or detects Semgrep scans from the GitHub App or the CLI.
 
 ## Overview
 
-This collector detects Semgrep security scanning via GitHub App or CLI integration. It automatically categorizes results as SAST (for Semgrep Code analysis) or SCA (for Semgrep Supply Chain) and writes to the appropriate normalized Component JSON paths.
-
-The collector auto-detects the scan type based on the check name (for GitHub App) or command flags (for CLI). Scans containing "supply chain", "supply-chain", or "sca" are categorized as SCA; all others default to SAST.
+The `auto` sub-collector runs Semgrep CE on the commit Lunar checked out, with a ruleset you pin. It records which files it was expected to scan, which it fully analyzed, which it couldn't and why, and the findings. The other sub-collectors detect Semgrep scans that something else ran, through the Semgrep GitHub App or a `semgrep` command in CI. Code results go to `.sast`, and Supply Chain results to `.sca`.
 
 ## Collected Data
 
@@ -14,8 +12,13 @@ This collector writes to the following Component JSON paths:
 
 | Path | Type | Description |
 |------|------|-------------|
+| `.sast.scan` | object | `auto`'s latest attempt at this commit: `status` (`completed` or `failed`), `error`, `git_sha`, times, scanner and ruleset versions, and `coverage` |
+| `.sast.scan.coverage` | object | `status` (`complete`, `complete_with_exceptions` or `incomplete`), the file inventory by language, `gaps`, `excluded`, `repo_ignore` and `suppressed` |
+| `.sast.findings` | object | Finding counts by severity from `auto`'s completed attempt |
+| `.sast.summary` | object | `has_critical` / `has_high` / `has_medium` / `has_low` |
+| `.sast.issues` | array | Each finding: `severity`, `rule`, `file`, `line`, `message` |
 | `.sast.source` | object | Source metadata for SAST scans |
-| `.sast.native.semgrep` | object | Raw Semgrep Code scan results |
+| `.sast.native.semgrep` | object | Raw Semgrep Code results from the GitHub App and CLI |
 | `.sca.source` | object | Source metadata for SCA scans |
 | `.sca.native.semgrep` | object | Raw Semgrep Supply Chain scan results |
 
@@ -25,6 +28,7 @@ This plugin provides the following collectors (use `include` to select a subset)
 
 | Collector | Hook Type | Description |
 |-----------|-----------|-------------|
+| `auto` | code | Runs Semgrep CE on each commit and records coverage and findings |
 | `github-app` | code (PRs only) | Detects Semgrep GitHub App scans on pull requests |
 | `running-in-prs` | code (default branch) | Proves Semgrep is running on PRs (compliance proof for default branch) |
 | `cli` | ci-after-command | Detects Semgrep CLI executions in CI pipelines |
@@ -38,15 +42,40 @@ collectors:
   - uses: github://earthly/lunar-lib/collectors/semgrep@v1.0.0
     on: ["domain:your-domain"]  # Or use tags like [backend, python]
     include:
-      - github-app      # Semgrep App scans on PRs
-      - running-in-prs  # Proves Semgrep runs on PRs
-      - cli             # Semgrep CLI runs in CI
+      - auto            # Semgrep CE on every commit
+    with:
+      ruleset: github://your-org/security-rules/semgrep/rules.yaml@<commit>
+      ruleset_sha256: <sha256 of that file>
+      exclude: "tests,**/testdata"
 ```
 
 The `github-app` collector requires a `GH_TOKEN` secret for GitHub API access.
 
-The `running-in-prs` collector queries the Lunar Hub database to verify PR scanning. It uses `lunar sql connection-string` to obtain database credentials. If unavailable, the collector skips silently.
+The `running-in-prs` collector queries the Lunar Hub database to verify PR scanning. It uses `lunar sql connection-string` to obtain database credentials. If unavailable, the collector skips silently. Don't combine it with `auto` on the same component: it writes `.sast` from other commits' data.
+
+### Running Semgrep CE with `auto`
+
+`auto` is off until `ruleset` is set. It takes a `github://owner/repo/path@commit` URI, an https URL, a `file://` path inside the image, or a Semgrep Registry name such as `p/default`.
+
+Rules maintained by Semgrep are licensed for internal use only and may not be redistributed, so the image ships the engine and no rules. To make scans reproducible, keep an exact copy of your ruleset in a private repository, pin it by commit, and set `ruleset_sha256`. A registry name is fetched fresh on every scan, so an old scan can't be repeated once the ruleset changes.
+
+**Coverage** is judged against the repo's own tracked files (`git ls-files`), not against Semgrep's file list:
+- Each file's language comes from its extension, shebang or name.
+- Files in `languages` must be fully analyzed, minus anything matching `exclude`.
+- Every other in-scope file is listed as a gap: `partial_parse` (with the line), `timeout`, `out_of_memory`, `too_large`, `analysis_failed`, `ignored_by_repo` (the repo's `.semgrepignore`) or `not_targeted` (no rule for its language).
+- A gap matching `accepted_gaps` stays listed but is marked accepted, which makes the status `complete_with_exceptions`.
+- Semgrep's built-in ignore list is switched off so that scope comes only from `exclude`.
+- Results on lines carrying a `nosemgrep` comment are listed under `suppressed` and not counted.
+
+Semgrep reports a file it could only partly parse only when a rule needed the part it couldn't parse, so the gaps you see depend on the ruleset.
+
+**Every attempt writes `.sast.scan` and exits 0**, failures included:
+- `status: failed` with an `error` covers an unreachable or mismatched ruleset, a Semgrep error, unreadable output, 0 files scanned, or an exceeded `time_budget_sec`.
+- The newest run of a code collector at a commit replaces its earlier runs, so a failed rerun can't leave an older result in place.
+- A run that crashes before writing anything (an OOM-kill, for example) does leave the older result in place.
+
+The `sast` policy's `scan-coverage` and `scan-findings` checks read this record.
 
 ### GitHub App
 
-To use a token from a GitHub App instead of `GH_TOKEN`, add the App with `lunar github-app add` and set `github_app` to its name. Grant it read access to Checks (used by `github-app`); a token request for a permission the App lacks fails, and the collector falls back to the secret. It must be installed on every repository this collector runs on, since a repository outside the installation answers 404 like one that doesn't exist.
+To use a token from a GitHub App instead of `GH_TOKEN`, add the App with `lunar github-app add` and set `github_app` to its name. Grant it read access to Checks (used by `github-app`) and to Contents (used by `auto` to read a `github://` ruleset). A token request for a permission the App lacks fails, and the collector falls back to the secret. The App must be installed on every repository this collector reads, since a repository outside the installation answers 404 like one that doesn't exist.

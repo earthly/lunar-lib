@@ -4,7 +4,7 @@ Enforces Static Application Security Testing (SAST) scanning standards for code 
 
 ## Overview
 
-This policy validates that SAST scanning is configured and enforces finding thresholds for code security. It works with any SAST scanner that writes to the normalized `.sast` path in the Component JSON (Semgrep, CodeQL, Snyk Code, SonarQube, etc.).
+This policy validates that SAST scanning is configured and enforces finding thresholds for code security. `executed`, `max-severity` and `max-total` work with any scanner that writes the normalized `.sast` path (Semgrep, CodeQL, Snyk Code, SonarQube, etc.). `scan-coverage` and `scan-findings` read `.sast.scan`, the per-commit record of the semgrep collector's `auto`, and answer two separate questions: did the latest scan of this commit cover every in-scope file, and did it find anything at or above the threshold.
 
 ## Policies
 
@@ -12,7 +12,9 @@ This plugin provides the following policies (use `include` to select a subset):
 
 | Policy | Description | Failure Meaning |
 |--------|-------------|-----------------|
-| `executed` | Verifies SAST scanning ran | No scanner has written to `.sast` |
+| `executed` | Verifies SAST scanning ran | No scanner has written to `.sast`, or the latest scan attempt failed |
+| `scan-coverage` | The latest scan of this commit completed and covered every in-scope file | No scan record, a failed attempt, or a coverage gap (accepted gaps are listed as exceptions) |
+| `scan-findings` | No findings at or above `min_severity` in the files that scan analyzed | A finding at or above the threshold, or no result because the latest attempt failed |
 | `max-severity` | No findings at or above severity threshold | Findings found at configured severity or higher |
 | `max-total` | Total findings under threshold | Total count exceeds configured limit |
 
@@ -23,6 +25,8 @@ This policy reads from the following Component JSON paths:
 | Path | Type | Provided By |
 |------|------|-------------|
 | `.sast` | object | Any SAST collector (Semgrep, CodeQL, etc.) |
+| `.sast.scan` | object | The semgrep collector's `auto` (`status`, `git_sha`, `coverage`) |
+| `.sast.issues` | array | SAST collector (`scan-findings` lists them) |
 | `.sast.findings.critical` | number | SAST collector |
 | `.sast.findings.high` | number | SAST collector |
 | `.sast.findings.medium` | number | SAST collector |
@@ -36,6 +40,21 @@ This policy reads from the following Component JSON paths:
 **Note:** If collectors don't yet write finding counts, the `max-severity` and `max-total` checks will fail. Use `include: [executed]` to only verify the scanner ran until collectors are enhanced.
 
 ## Installation
+
+To check that every commit has a complete scan, use the two scan checks with `require_scan`. A commit is verified clean only when both pass. A clean `scan-findings` next to a failing `scan-coverage` means nothing was found in a partial scan.
+
+```yaml
+policies:
+  - uses: github://earthly/lunar-lib/policies/sast@main
+    on: ["domain:your-domain"]   # the same on: as the semgrep collector's auto
+    enforcement: report-pr
+    include: [scan-coverage, scan-findings]
+    with:
+      min_severity: "high"
+      require_scan: "true"
+```
+
+For scanners that only report that they ran:
 
 Add to your `lunar-config.yml`:
 
