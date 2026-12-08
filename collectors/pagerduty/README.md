@@ -116,7 +116,7 @@ collectors:
 
 ### Reusing recent results
 
-With `cache_hours` set, `oncall` and `from-backstage-collector` first look up the component's latest PagerDuty result in the hub's SQL API, and reuse it instead of calling PagerDuty. That's one query in place of three PagerDuty calls, for accounts that run into PagerDuty's rate limit. It's off by default, and needs the SQL API enabled on the hub.
+With `cache_hours` set, `oncall` and `from-backstage-collector` first look up the component's latest PagerDuty result in the hub's SQL API, and reuse it instead of calling PagerDuty. That's one query in place of three PagerDuty calls, for accounts that run into PagerDuty's rate limit. It's off by default. It needs the hub's SQL API enabled, and the host in its connection string reachable from collector pods; otherwise every run reads PagerDuty live.
 
 ```yaml
 collectors:
