@@ -43,4 +43,4 @@ if [ -z "$SERVICE_ID" ]; then
   fi
   finish_unresolved "$hint"
 fi
-collect_pagerduty
+reuse_cached_result || collect_pagerduty

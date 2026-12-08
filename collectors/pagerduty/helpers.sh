@@ -348,6 +348,85 @@ pd_get_schedule() {
   fi
 }
 
+# reuse_cached_result — with cache_hours set, ask the SQL API for this
+# component's newest read of $SERVICE_ID (cache-lookup.sql) and write it again,
+# instead of calling PagerDuty, when its cache_policy checks passed (or
+# cache_failing is on) and it's younger than cache_hours. Returns 1 to read
+# PagerDuty live, which is also what any lookup failure does.
+reuse_cached_result() {
+  local hours="${LUNAR_VAR_CACHE_HOURS:-0}" failing="${LUNAR_VAR_CACHE_FAILING:-false}"
+  local from_main="${LUNAR_VAR_CACHE_FROM_DEFAULT_BRANCH:-true}" policy="${LUNAR_VAR_CACHE_POLICY:-oncall}"
+  local import with_main=true conn cached fields age passed sha pr where merged err
+
+  [ "$hours" = 0 ] && return 1
+  if ! [[ "$hours" =~ ^[0-9]+$ ]]; then
+    echo "cache_hours is '$hours', but it takes a whole number of hours; not reusing results." >&2
+    return 1
+  fi
+  # The daily refresh always reads live; it keeps the default branch's result fresh.
+  case "${LUNAR_COLLECTOR_NAME:-}" in *oncall-cron) return 1 ;; esac
+  # collect_pagerduty never sends a value that isn't a PagerDuty ID, so there's no call to save.
+  [[ "$SERVICE_ID" =~ ^[A-Za-z0-9]+$ ]] || return 1
+  case "$failing" in
+    true|false) ;;
+    *) echo "cache_failing is '$failing', but it takes \"true\" or \"false\"; reusing passing results only." >&2; failing=false ;;
+  esac
+  case "$from_main" in
+    true|false) ;;
+    *) echo "cache_from_default_branch is '$from_main', but it takes \"true\" or \"false\"; using \"true\"." >&2; from_main=true ;;
+  esac
+  [ -n "${LUNAR_COMPONENT_PR:-}" ] && with_main="$from_main"
+  # Only this import's own runs count: <import>.oncall and its siblings.
+  import="${LUNAR_COLLECTOR_NAME%.*}"
+  if [ -z "$import" ] || [ "$import" = "${LUNAR_COLLECTOR_NAME:-}" ]; then import=pagerduty; fi
+
+  if ! conn=$(lunar sql connection-string 2>/dev/null) || [ -z "$conn" ]; then
+    echo "Cache: the SQL API isn't available; reading PagerDuty live." >&2
+    return 1
+  fi
+  err="${TMPDIR:-/tmp}/pagerduty-cache.err"
+  if ! cached=$(PGCONNECT_TIMEOUT=5 psql "$conn" -X -q -t -A --single-transaction -v ON_ERROR_STOP=1 \
+      -v component="$LUNAR_COMPONENT_ID" -v pr="${LUNAR_COMPONENT_PR:-}" -v with_main="$with_main" \
+      -v collectors="$import.oncall,$import.oncall-cron,$import.from-backstage-collector" \
+      -v policy="$policy" -v service_id="$SERVICE_ID" \
+      -f "$(dirname "${BASH_SOURCE[0]}")/cache-lookup.sql" 2> "$err"); then
+    echo "Cache: the SQL API lookup failed; reading PagerDuty live. $(head -c 300 "$err" | tr '\n' ' ')" >&2
+    return 1
+  fi
+  if [ -z "$cached" ]; then
+    echo "Cache: no earlier read of $SERVICE_ID with finished '$policy' checks; reading PagerDuty live." >&2
+    return 1
+  fi
+  if ! fields=$(printf '%s' "$cached" | jq -r '[.age_seconds, .passed, .git_sha, (.pr // "")] | @tsv' 2>/dev/null); then
+    echo "Cache: the SQL API's answer isn't readable; reading PagerDuty live." >&2
+    return 1
+  fi
+  IFS=$'\t' read -r age passed sha pr <<< "$fields"
+  where="the default branch (${sha:0:8})"
+  [ -n "$pr" ] && where="PR #$pr (${sha:0:8})"
+  if ! [[ "$age" =~ ^[0-9]+$ ]]; then
+    echo "Cache: the latest read of $SERVICE_ID, from $where, has no usable age; reading PagerDuty live." >&2
+    return 1
+  fi
+  if [ "$passed" != true ] && [ "$failing" != true ]; then
+    echo "Cache: the latest read of $SERVICE_ID, from $where, failed its '$policy' checks; reading PagerDuty live so a fix shows." >&2
+    return 1
+  fi
+  if [ "$age" -ge $((hours * 3600)) ]; then
+    echo "Cache: the latest read of $SERVICE_ID, from $where, is $((age / 3600))h old, past cache_hours ($hours); reading PagerDuty live." >&2
+    return 1
+  fi
+  if ! merged=$(printf '%s' "$cached" | jq -c --arg via "$DISCOVERED_VIA" '. as $c
+      | reduce $c.parts[] as $p ({}; . * $p)
+      | .service.discovered_via = $via
+      | .cache = {fetched_at: $c.fetched_at, git_sha: $c.git_sha, pr: $c.pr}' 2>/dev/null) || [ -z "$merged" ]; then
+    echo "Cache: the latest read of $SERVICE_ID couldn't be rebuilt; reading PagerDuty live." >&2
+    return 1
+  fi
+  printf '%s' "$merged" | lunar collect -j ".oncall" -
+  echo "Cache: reused the PagerDuty read of $SERVICE_ID from $where, $((age / 60)) min old; no PagerDuty calls." >&2
+}
+
 # Query PagerDuty for $SERVICE_ID and write .oncall.
 collect_pagerduty() {
   echo "PagerDuty service ID '$SERVICE_ID' resolved via $DISCOVERED_VIA" >&2

@@ -43,6 +43,8 @@ collectors:
       `from-backstage-collector` sub-collector, if included, looks in the live catalog.
       When the service can't be read, records the ID with the reason
       (.oncall.service.error, or exists: false on a 404) and nothing else.
+      With cache_hours set, it first tries to reuse the component's latest
+      passing result from the SQL API instead of calling PagerDuty.
     mainBash: oncall.sh
     hook:
       type: code
@@ -60,7 +62,8 @@ collectors:
       .oncall.summary (raw responses under .oncall.native.pagerduty).
       `clone-code` gives it the checkout so `backstage_discovery: "true"` can
       read `catalog-info.yaml`. Include `oncall` for on-push evaluation,
-      `oncall-cron` for always-fresh scheduled refresh, or both.
+      `oncall-cron` for always-fresh scheduled refresh, or both. It always
+      reads PagerDuty live, even with cache_hours set.
     mainBash: oncall.sh
     hook:
       type: cron
@@ -82,8 +85,9 @@ collectors:
       file, and leaves those to `oncall`. Runs once the backstage collector's
       lookup (.catalog.native.backstage.refs.entity) lands in the Component
       JSON, retrying the read for up to `backstage_wait_seconds` while it
-      catches up, then queries PagerDuty and writes .oncall like `oncall`. Only
-      the backstage collector calls Backstage; it needs `backstage_url` set.
+      catches up, then queries PagerDuty and writes .oncall like `oncall`,
+      reusing a recent result first with cache_hours set. Only the backstage
+      collector calls Backstage; it needs `backstage_url` set.
     mainBash: from-backstage-collector.sh
     hook:
       type: after-json
@@ -126,6 +130,29 @@ inputs:
       backstage collector's lookup before it fails the run. The Component JSON
       it reads can lag the write that triggered it by several minutes.
     default: "1800"
+  cache_hours:
+    description: >
+      Reuse the component's latest passing PagerDuty result for up to this
+      many hours, counted from the PagerDuty read it came from, instead of
+      calling PagerDuty again. The result is looked up in the hub's SQL API.
+      "0" turns caching off. The `oncall-cron` sub-collector always reads live.
+    default: "0"
+  cache_failing:
+    description: >
+      With caching on, also reuse a result whose `cache_policy` checks failed.
+      By default only passing results are reused, so a failing component is
+      read live on every run and a fix shows on the next push or `/lunar rerun`.
+    default: "false"
+  cache_from_default_branch:
+    description: >
+      On a PR, also reuse a result from the default branch. With "false", a PR
+      reuses only results from its own earlier commits.
+    default: "true"
+  cache_policy:
+    description: >
+      The policy whose checks decide whether a result passed: the name the
+      oncall policy, or your own on-call policy, is imported under.
+    default: "oncall"
 
 secrets:
   PAGERDUTY_API_KEY:

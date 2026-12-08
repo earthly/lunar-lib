@@ -27,6 +27,7 @@ This collector writes to the following Component JSON paths:
 | `.oncall.escalation` | object | Escalation policy: exists flag, level count, policy name |
 | `.oncall.summary` | object | Summary flags for quick policy evaluation |
 | `.oncall.native.pagerduty` | object | Raw PagerDuty API responses |
+| `.oncall.cache` | object | Written when a run reused an earlier result instead of calling PagerDuty (see [Reusing recent results](#reusing-recent-results)): `fetched_at`, when that result was read, and the `git_sha` and `pr` (`null` on the default branch) it came from |
 
 ## Collectors
 
@@ -113,6 +114,34 @@ collectors:
 - A monorepo component whose entity is in a shared parent `catalog-info.yaml` (the backstage collector's `search_parent_dirs`) is always `from-backstage-collector`'s to collect: `oncall` reads only the component's own directory.
 - A component with no catalog file at all is covered too when the backstage collector's [`catalog_api_fallback`](../backstage/README.md#repos-without-a-catalog-file) fetches its entity: the lookup lands in the same place, so `from-backstage-collector` maps it with no extra setting.
 
+### Reusing recent results
+
+With `cache_hours` set, `oncall` and `from-backstage-collector` first look up the component's latest PagerDuty result in the hub's SQL API, and reuse it instead of calling PagerDuty. That's one query in place of three PagerDuty calls, for accounts that run into PagerDuty's rate limit. It's off by default, and needs the SQL API enabled on the hub.
+
+```yaml
+collectors:
+  - uses: github://earthly/lunar-lib/collectors/pagerduty@v1.0.0
+    include: [oncall, oncall-cron]
+    with:
+      cache_hours: "24"
+```
+
+A run reuses the newest result for the same PagerDuty service on this component, from the default branch and, on a PR, that PR (`cache_from_default_branch: "false"` leaves out the default branch). It reuses it when every check of the `cache_policy` policy on that commit passed (with `cache_failing: "true"`, passed or failed) and the result was read from PagerDuty less than `cache_hours` ago. Otherwise it reads PagerDuty live:
+
+- A lookup error (a 429, a 5xx, a timeout, a rejected key) isn't a result; the run looks past it to the last real one.
+- The newest result decides: if the latest read found a problem, an older pass isn't reused.
+- A reused result isn't reused again, so it expires `cache_hours` after its PagerDuty read.
+- `oncall-cron` always reads live, so including it gives PRs a recent default-branch result to reuse.
+- If the SQL API is off, unreachable or takes over 10 seconds, the run reads live.
+
+A reused result is the read it came from, with `discovered_via` set by this run and `.oncall.cache` added. The run log says what was reused, or why the run read live. Checks don't change: a reused pass is a pass.
+
+```json
+{"oncall": {"cache": {"fetched_at": "2026-12-08T04:00:12Z", "git_sha": "1a2b3c4d5e6f…", "pr": null}}}
+```
+
+A passing setup that someone breaks, by deleting its schedule for example, can keep passing for up to `cache_hours`, unless a newer live read has already seen the problem. To read one component fresh, run `lunar collector run --only-cron --collector pagerduty.oncall-cron <component>`. With the default `cache_failing`, a failing component is read live on every run, so a fix shows on the next push or `/lunar rerun`.
+
 ### Inputs
 
 | Input | Default | Description |
@@ -123,3 +152,7 @@ collectors:
 | `backstage_annotations` | `pagerduty.com/service-id,pagerduty/service-id` | Comma-separated annotation keys to read the service ID from, tried in order, in the checked-out file and the live catalog alike. |
 | `backstage_catalog_paths` | `catalog-info.yaml,catalog-info.yml` | Comma-separated catalog-info file paths to try in the checked-out repo (first match wins). Only used when `backstage_discovery` is `"true"`. |
 | `backstage_wait_seconds` | `1800` | How long the `from-backstage-collector` sub-collector retries reading the backstage collector's lookup before failing the run. |
+| `cache_hours` | `"0"` (off) | Reuse the component's latest passing result for up to this many hours, counted from the PagerDuty read it came from. See [Reusing recent results](#reusing-recent-results). |
+| `cache_failing` | `"false"` | Also reuse a result whose `cache_policy` checks failed. |
+| `cache_from_default_branch` | `"true"` | On a PR, also reuse a result from the default branch. |
+| `cache_policy` | `"oncall"` | The policy whose checks decide whether a result passed: the name the oncall policy, or your own on-call policy, is imported under. |

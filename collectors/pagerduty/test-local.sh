@@ -22,6 +22,11 @@
 # MOCK_GETJSON_FAIL calls fail and the next MOCK_GETJSON_STALE calls return a
 # blob without the backstage lookup, for the retry cases.
 #
+# For cache_hours, `lunar sql connection-string` prints $MOCK_SQL_CONN (and
+# fails when it's unset), and the mock `psql` logs its arguments and prints
+# $CASE/cache-row.json, the row cache-lookup.sql would return. The query
+# itself is tested against a real Postgres by test/cache-sql-test.sh.
+#
 # The last cases run the real curl against test/pagerduty_server.py on
 # 127.0.0.1 instead, so curl's own 429 retries are exercised.
 #
@@ -156,6 +161,11 @@ if [ "${1:-}" = "collect" ] && [ "${2:-}" = "-j" ]; then
   cat >> "$MOCK_DIR/collect${safe}.out"
   exit 0
 fi
+if [ "${1:-}" = "sql" ] && [ "${2:-}" = "connection-string" ]; then
+  [ -n "${MOCK_SQL_CONN:-}" ] || { echo "Error: the SQL API is not enabled" >&2; exit 1; }
+  echo "$MOCK_SQL_CONN"
+  exit 0
+fi
 if [ "${1:-}" = "component" ] && [ "${2:-}" = "get-json" ]; then
   printf '%s\n' "${*:3}" >> "$MOCK_DIR/getjson.log"
   n=$(wc -l < "$MOCK_DIR/getjson.log")
@@ -181,6 +191,19 @@ cat > "$MOCK/sleep" << 'EOF'
 printf '%s\n' "$1" >> "$MOCK_DIR/sleeps"
 EOF
 chmod +x "$MOCK/sleep"
+
+# --- Mock psql: the cache_hours lookup ------------------------------------
+cat > "$MOCK/psql" << 'EOF'
+#!/bin/bash
+printf '%s\n' "$*" >> "$MOCK_DIR/psql.log"
+if [ -n "${MOCK_PSQL_FAIL:-}" ]; then
+  echo "psql: error: timeout expired" >&2
+  exit 2
+fi
+if [ -f "$MOCK_DIR/cache-row.json" ]; then cat "$MOCK_DIR/cache-row.json"; fi
+exit 0
+EOF
+chmod +x "$MOCK/psql"
 
 # catalog <name> [namespace] [annotation-line] [system] — a one-Component
 # catalog-info.yaml naming the entity to look up.
@@ -268,6 +291,26 @@ reads() { if [ -f "$CASE/getjson.log" ]; then wc -l < "$CASE/getjson.log" | tr -
 logged() { grep -c -- "$1" "$CASE/stderr" || true; }
 slept() { awk '{ s += $1 } END { print s + 0 }' "$CASE/sleeps" 2>/dev/null || echo 0; }
 longest_sleep() { awk '$1 > m { m = $1 } END { print m + 0 }' "$CASE/sleeps" 2>/dev/null || echo 0; }
+# got_oncall — the whole .oncall written in one go (a reused result), or null.
+got_oncall() { if [ -s "$CASE/collect_oncall.out" ]; then jq -sc 'add' "$CASE/collect_oncall.out"; else echo null; fi; }
+psql_calls() { if [ -f "$CASE/psql.log" ]; then wc -l < "$CASE/psql.log" | tr -d ' '; else echo 0; fi; }
+# psql_arg <name> — the value the lookup passed as -v <name>=<value>.
+psql_arg() { tr ' ' '\n' < "$CASE/psql.log" | sed -n "s/^$1=//p"; }
+# cache_row <age-seconds> <passed> [pr] [service] — the row cache-lookup.sql
+# returns: a read of the service from the default branch, or from PR <pr>.
+cache_row() {
+  jq -nc --argjson age "$1" --argjson passed "$2" --argjson pr "${3:-null}" --arg sid "${4:-PCACHE1}" '{
+    fetched_at: "2026-12-08T04:00:12Z", age_seconds: $age, git_sha: "1a2b3c4d5e6f",
+    pr: $pr, passed: $passed,
+    parts: [
+      {source: {tool: "pagerduty", integration: "api"}},
+      {service: {id: $sid, name: "Payments", status: "active", discovered_via: "meta:pagerduty/service-id"}},
+      {native: {pagerduty: {service: {service: {id: $sid}}}}},
+      {escalation: {exists: true, levels: 2, policy_name: "Primary"}},
+      {schedule: {exists: true, participants: 3, rotation: "weekly"}},
+      {summary: {has_oncall: true, has_escalation: true, min_participants: 3}}
+    ]}' > "$CASE/cache-row.json"
+}
 
 FAILS=0
 assert_eq() {
@@ -704,6 +747,103 @@ backstage_json
 run_case oncall.sh "$CRON"
 assert_eq "cron: a lookup the backstage collector couldn't complete is an error" \
   "$(svc_lookup | jq -c '.errors | length') $(queried)" "1 none"
+
+echo "cache_hours (the lookup's SQL is test/cache-sql-test.sh's):"
+
+CACHE=(LUNAR_VAR_SERVICE_ID=PCACHE1 LUNAR_VAR_CACHE_HOURS=24 MOCK_SQL_CONN=postgres://sqlapi.test/lunar)
+
+new_case cache-hit
+cache_row 18000 true
+run_case oncall.sh "${CACHE[@]}" LUNAR_COMPONENT_PR=7
+assert_eq "a passing read from 5h ago is reused: no PagerDuty calls" "$CASE_EXIT $(count pd.test)" "0 0"
+assert_eq "written as one .oncall, with today's discovered_via and the marker" \
+  "$(got_oncall | jq -c '[.service.discovered_via, .cache, .schedule.participants]')" \
+  '["input:service_id",{"fetched_at":"2026-12-08T04:00:12Z","git_sha":"1a2b3c4d5e6f","pr":null},3]'
+assert_eq "the rest is the read's writes, merged, unchanged" \
+  "$(got_oncall | jq -c 'del(.cache) | .service.discovered_via = "meta:pagerduty/service-id"')" \
+  "$(jq -c 'reduce .parts[] as $p ({}; . * $p)' "$CASE/cache-row.json")"
+assert_eq "the log says what was reused" \
+  "$(logged 'reused the PagerDuty read of PCACHE1 from the default branch (1a2b3c4d), 300 min old')" "1"
+assert_eq "the lookup gets the component, PR, branch scope, this import's collectors, policy and service" \
+  "$(psql_arg component) $(psql_arg pr) $(psql_arg with_main) $(psql_arg collectors) $(psql_arg policy) $(psql_arg service_id)" \
+  "github.com/acme/svc 7 true pagerduty.oncall,pagerduty.oncall-cron,pagerduty.from-backstage-collector oncall PCACHE1"
+
+new_case cache-pr-own
+cache_row 3600 true 7
+run_case oncall.sh "${CACHE[@]}" LUNAR_COMPONENT_PR=7 LUNAR_VAR_CACHE_FROM_DEFAULT_BRANCH=false \
+  LUNAR_COLLECTOR_NAME=pd-prod.oncall LUNAR_VAR_CACHE_POLICY=oncall-guardrails
+assert_eq "cache_from_default_branch, a renamed import and cache_policy reach the lookup" \
+  "$(psql_arg with_main) $(psql_arg collectors) $(psql_arg policy)" \
+  "false pd-prod.oncall,pd-prod.oncall-cron,pd-prod.from-backstage-collector oncall-guardrails"
+assert_eq "a read from the PR's own earlier commit is reused" "$(count pd.test) $(logged 'from PR #7 (1a2b3c4d)')" "0 1"
+
+new_case cache-default-branch
+cache_row 3600 true
+run_case oncall.sh "${CACHE[@]}" LUNAR_VAR_CACHE_FROM_DEFAULT_BRANCH=false
+assert_eq "on the default branch it always looks at the default branch" "$(psql_arg with_main) [$(psql_arg pr)]" "true []"
+
+new_case cache-expired
+cache_row 90000 true
+run_case oncall.sh "${CACHE[@]}"
+assert_eq "a read 25h old, with cache_hours 24, is read live" \
+  "$(queried) $(got service | jq -r .name) $(logged 'is 25h old, past cache_hours (24)')" "PCACHE1 Service PCACHE1 1"
+assert_eq "and nothing is marked as reused" "$(got_oncall)" "null"
+
+new_case cache-failing
+cache_row 3600 false
+run_case oncall.sh "${CACHE[@]}"
+assert_eq "a read that failed its checks is read live, so a fix shows" \
+  "$(queried) $(logged "failed its 'oncall' checks; reading PagerDuty live so a fix shows")" "PCACHE1 1"
+
+new_case cache-failing-on
+cache_row 3600 false
+run_case oncall.sh "${CACHE[@]}" LUNAR_VAR_CACHE_FAILING=true
+assert_eq "cache_failing=true reuses it" "$(queried) $(got_oncall | jq -r .cache.git_sha)" "none 1a2b3c4d5e6f"
+
+new_case cache-miss
+run_case oncall.sh "${CACHE[@]}"
+assert_eq "no earlier read: read live" "$(queried) $(logged "no earlier read of PCACHE1 with finished 'oncall' checks")" "PCACHE1 1"
+
+new_case cache-psql-fails
+cache_row 3600 true
+run_case oncall.sh "${CACHE[@]}" MOCK_PSQL_FAIL=1
+assert_eq "a failed lookup reads live and logs psql's error" \
+  "$CASE_EXIT $(queried) $(logged 'lookup failed; reading PagerDuty live. psql: error: timeout expired')" "0 PCACHE1 1"
+
+new_case cache-no-sqlapi
+cache_row 3600 true
+run_case oncall.sh LUNAR_VAR_SERVICE_ID=PCACHE1 LUNAR_VAR_CACHE_HOURS=24
+assert_eq "no SQL API: read live, psql never runs" "$(queried) $(logged "SQL API isn't available") $(psql_calls)" "PCACHE1 1 0"
+
+new_case cache-off
+cache_row 3600 true
+run_case oncall.sh LUNAR_VAR_SERVICE_ID=PCACHE1 MOCK_SQL_CONN=postgres://sqlapi.test/lunar
+assert_eq "off by default: no lookup, no cache log lines" "$(queried) $(psql_calls) $(logged 'Cache:')" "PCACHE1 0 0"
+
+new_case cache-bad-hours
+cache_row 3600 true
+run_case oncall.sh "${CACHE[@]}" LUNAR_VAR_CACHE_HOURS=1d
+assert_eq "a cache_hours that isn't a whole number turns it off, with a message" \
+  "$(queried) $(psql_calls) $(logged "cache_hours is '1d'")" "PCACHE1 0 1"
+
+new_case cache-cron
+cache_row 3600 true
+run_case oncall.sh "${CACHE[@]}" "$CRON"
+assert_eq "oncall-cron always reads live" "$(queried) $(psql_calls)" "PCACHE1 0"
+
+new_case cache-not-an-id
+cache_row 3600 true
+run_case oncall.sh "${CACHE[@]}" "LUNAR_VAR_SERVICE_ID=not/an-id"
+assert_eq "a value that isn't a PagerDuty ID is never looked up" \
+  "$(psql_calls) $(got service | jq -c .)" '0 {"id":"not/an-id","discovered_via":"input:service_id"}'
+
+new_case cache-backstage
+catalog checkout "" "" payment-platform > "$CASE/catalog-info.yaml"
+backstage_json
+cache_row 3600 true null PSYS001
+run_case from-backstage-collector.sh LUNAR_VAR_CACHE_HOURS=24 MOCK_SQL_CONN=postgres://sqlapi.test/lunar
+assert_eq "from-backstage-collector reuses too, with where it found the ID this time" \
+  "$(queried) $(got_oncall | jq -r .service.discovered_via) $(psql_arg service_id)" "none system:default/payment-platform PSYS001"
 
 echo "from-backstage-collector on the backstage collector's catalog_api_fallback (no catalog file):"
 
