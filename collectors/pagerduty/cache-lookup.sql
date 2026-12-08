@@ -5,13 +5,15 @@
 -- helpers.sh decides from `passed` and `age_seconds` whether to reuse it.
 SET LOCAL statement_timeout = '10s';
 
-WITH candidates AS (  -- commits on the default branch (:with_main) or in PR :pr
+WITH candidates AS (  -- the newest commits on the default branch (:with_main) or in PR :pr
   SELECT git_sha, bool_or(pr IS NULL) AS on_default_branch, max(committed_at) AS committed_at
   FROM checks
   WHERE component_id = :'component'
     AND starts_with(policy_id, :'policy' || '.')
     AND ((pr IS NULL AND :'with_main'::boolean) OR pr = NULLIF(:'pr', '')::bigint)
   GROUP BY git_sha
+  ORDER BY committed_at DESC
+  LIMIT 50  -- bounds the per-commit verdict lookups below, however long the history
 ),
 commits AS (  -- the recent ones judged, and finished, in every context: a commit's runs are shared by all of them
   SELECT c.git_sha,
