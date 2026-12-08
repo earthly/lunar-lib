@@ -26,6 +26,13 @@ RETURNS void LANGUAGE sql AS $$
   FROM unnest(parts) AS part;
 $$;
 
+-- reuse_of(source sha, source run started <ago>) — the marker a run writes when
+-- it reuses that read, as cache-lookup.sql's `fetched_at` formats it.
+CREATE FUNCTION reuse_of(sha text, ago interval) RETURNS jsonb[] LANGUAGE sql AS $$
+  SELECT ARRAY[jsonb_build_object('cache', jsonb_build_object('git_sha', sha, 'pr', NULL,
+    'fetched_at', to_char(date_trunc('second', (now() AT TIME ZONE 'UTC') - ago), 'YYYY-MM-DD"T"HH24:MI:SS"Z"')))];
+$$;
+
 -- healthy(service id) — the eight writes of a successful oncall run.
 CREATE FUNCTION healthy(sid text) RETURNS jsonb[] LANGUAGE sql AS $$
   SELECT ARRAY[

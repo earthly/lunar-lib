@@ -34,7 +34,7 @@ else
 fi
 psql "$DB" -X -q -v ON_ERROR_STOP=1 -c "SET client_min_messages = warning" \
   -c "DROP TABLE IF EXISTS checks, component_deltas CASCADE" \
-  -c "DROP FUNCTION IF EXISTS add_checks, add_run, healthy" > /dev/null
+  -c "DROP FUNCTION IF EXISTS add_checks, add_run, healthy, reuse_of" > /dev/null
 psql "$DB" -X -q -v ON_ERROR_STOP=1 -f "$SCRIPT_DIR/test/fixtures/cache-schema.sql" > /dev/null
 
 C=github.com/acme/payments
@@ -141,6 +141,28 @@ seed "SELECT add_checks('$C','S',NULL,'2 hours','$P4'); SELECT add_checks('$C','
       SELECT add_run('$C','S',7,'pagerduty.oncall','2 hours', healthy('P1'));"
 check "a commit on the default branch and in this PR is marked as the default branch's" "$(lookup 7 true P1)" "S pr=null passed=true $ALL"
 check "leaving out the default branch, the same commit is marked as this PR's" "$(lookup 7 false P1)" "S pr=7 passed=true $ALL"
+
+# The source's verdict is from when it was judged. A later commit that reused the
+# read and failed (a stricter min_participants, a changed check) means the
+# verdict on that same data flipped, so the read stops being reused.
+FLIP="SELECT add_checks('$C','H1',NULL,'20 hours','$P4');
+      SELECT add_run('$C','H1',NULL,'pagerduty.oncall-cron','10 hours', healthy('P1'));"
+seed "$FLIP SELECT add_checks('$C','H2',NULL,'5 hours','{pass,pass,pass,fail}');
+      SELECT add_run('$C','H2',NULL,'pagerduty.oncall','5 hours', healthy('P1') || reuse_of('H1','10 hours'));"
+check "a later reuse of the read that failed stops it being reused" "$(lookup 7 true P1)" "H1 pr=null passed=false $ALL"
+seed "$FLIP SELECT add_checks('$C','H2',NULL,'5 hours','$P4');
+      SELECT add_run('$C','H2',NULL,'pagerduty.oncall','5 hours', healthy('P1') || reuse_of('H1','10 hours'));"
+check "a later reuse that passed doesn't" "$(lookup 7 true P1)" "H1 pr=null passed=true $ALL"
+seed "$FLIP SELECT add_run('$C','H1',NULL,'pagerduty.oncall-cron','12 hours', healthy('P1'));
+      SELECT add_checks('$C','H2',NULL,'11 hours','{pass,pass,pass,fail}');
+      SELECT add_run('$C','H2',NULL,'pagerduty.oncall','11 hours', healthy('P1') || reuse_of('H1','12 hours'));"
+check "only a failed reuse of that same run counts, not of an older run on the commit" "$(lookup 7 true P1)" "H1 pr=null passed=true $ALL"
+
+# A skipped check is finished and isn't a failure. Lookup-failure skips never
+# get here: their runs carry .service.error.
+seed "SELECT add_checks('$C','A',NULL,'30 hours','{pass,pass,skipped,pass}');
+      SELECT add_run('$C','A',NULL,'pagerduty.oncall-cron','5 hours', healthy('P1'));"
+check "a skipped check counts as finished and not failing" "$(lookup 7 true P1)" "A pr=null passed=true $ALL"
 
 echo
 if [ "$FAILS" -eq 0 ]; then

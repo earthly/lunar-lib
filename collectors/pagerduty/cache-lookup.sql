@@ -17,13 +17,13 @@ WITH candidates AS (  -- the newest commits on the default branch (:with_main) o
 ),
 commits AS (  -- the recent ones judged, and finished, in every context: a commit's runs are shared by all of them
   SELECT c.git_sha,
-         bool_and(k.status = 'pass') AS passed,
+         bool_and(k.status IN ('pass', 'skipped')) AS passed,  -- lookup-failure skips never get here
          CASE WHEN c.on_default_branch THEN NULL ELSE NULLIF(:'pr', '')::bigint END AS pr
   FROM candidates c
   JOIN checks k ON k.component_id = :'component' AND k.git_sha = c.git_sha
                AND starts_with(k.policy_id, :'policy' || '.')
   GROUP BY c.git_sha, c.on_default_branch, c.committed_at
-  HAVING bool_and(k.status IN ('pass', 'fail') AND k.staleness IS NULL)
+  HAVING bool_and(k.status IN ('pass', 'fail', 'skipped') AND k.staleness IS NULL)
   ORDER BY c.committed_at DESC
   LIMIT 20
 ),
@@ -39,7 +39,15 @@ runs AS (  -- this collector's runs on those commits; each `lunar collect` call 
 SELECT jsonb_build_object(
          'fetched_at', to_char(r.collection_timestamp, 'YYYY-MM-DD"T"HH24:MI:SS"Z"'),
          'age_seconds', floor(extract(epoch FROM (now() AT TIME ZONE 'UTC') - r.collection_timestamp))::bigint,
-         'git_sha', r.git_sha, 'pr', c.pr, 'passed', c.passed, 'parts', r.parts)
+         'git_sha', r.git_sha, 'pr', c.pr, 'parts', r.parts,
+         -- A later reuse of this very read that failed means the verdict on the
+         -- same data has since flipped (e.g. a stricter policy input).
+         'passed', c.passed AND NOT EXISTS (
+           SELECT 1 FROM runs u JOIN commits uc USING (git_sha)
+           WHERE NOT uc.passed
+             AND jsonb_path_exists(u.parts, '$[*].cache ? (@.git_sha == $sha && @.fetched_at == $at)',
+                   jsonb_build_object('sha', r.git_sha,
+                                      'at', to_char(r.collection_timestamp, 'YYYY-MM-DD"T"HH24:MI:SS"Z"')))))
 FROM runs r
 JOIN commits c USING (git_sha)
 WHERE jsonb_path_exists(r.parts, '$[*].service ? (@.id == $id)',

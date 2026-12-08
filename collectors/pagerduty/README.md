@@ -126,10 +126,11 @@ collectors:
       cache_hours: "24"
 ```
 
-A run reuses the newest result for the same PagerDuty service on this component, from the default branch and, on a PR, that PR (`cache_from_default_branch: "false"` leaves out the default branch). It reuses it when every check of the `cache_policy` policy on that commit passed, wherever the commit was judged: on the default branch and in every PR that contains it (with `cache_failing: "true"`, passed or failed) and the result was read from PagerDuty less than `cache_hours` ago. Otherwise it reads PagerDuty live:
+A run reuses the newest result for the same PagerDuty service on this component, from the default branch and, on a PR, that PR (`cache_from_default_branch: "false"` leaves out the default branch). It reuses it when every check of the `cache_policy` policy on that commit passed, wherever the commit was judged: on the default branch and in every PR that contains it. A skipped check doesn't count against it, and with `cache_failing: "true"` a failed one doesn't either and the result was read from PagerDuty less than `cache_hours` ago. Otherwise it reads PagerDuty live:
 
 - A lookup error (a 429, a 5xx, a timeout, a rejected key) isn't a result; the run looks past it to the last real one.
 - The newest result decides: if the latest read found a problem, an older pass isn't reused.
+- If a run that reused a result then failed its checks, say after `min_participants` went up, the next run reads live.
 - A reused result isn't reused again, so it expires `cache_hours` after its PagerDuty read.
 - `oncall-cron` always reads live, so including it gives PRs a recent default-branch result to reuse.
 - If the SQL API is off, unreachable or takes over 10 seconds, the run reads live.
