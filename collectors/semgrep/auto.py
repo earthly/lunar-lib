@@ -4,7 +4,8 @@
 Every attempt this script controls writes `.sast.scan` and exits 0, failures
 included: the hub keeps only a collector's newest run that wrote data, so a
 failed rerun must write a record to replace an earlier green one. Coverage is
-judged against our own `git ls-files` inventory, never Semgrep's file list.
+judged against our own `git ls-files` inventory, never Semgrep's file list, and
+only language rules count toward it: generic/regex rules touch every file.
 """
 
 import datetime
@@ -13,6 +14,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -69,6 +71,16 @@ SEVERITY = {
 }
 
 MAX_ISSUES = 1000
+
+# Rules in these languages match text, not a parsed file, so they add findings
+# but never count as having scanned a file.
+TEXT_LANGUAGES = {"generic", "regex"}
+
+# Semgrep 1.188's own nosemgrep patterns (semgrep/constants.py). --disable-nosem
+# reports every result, so suppression is re-applied here the same way.
+_NOSEM_IDS = r"(?:[:=][\s]?(?P<ids>([^,\s](?:[,\s]+)?)+))?"
+NOSEM_INLINE = re.compile(r" nosem(?:grep)?" + _NOSEM_IDS, re.IGNORECASE)
+NOSEM_PREVIOUS_LINE = re.compile(r"^[^a-zA-Z0-9]* nosem(?:grep)?" + _NOSEM_IDS, re.IGNORECASE)
 
 
 class ScanFailed(Exception):
@@ -132,10 +144,13 @@ def run(cmd, **kw):
 # ---------------------------------------------------------------- ruleset
 
 
-def github_token():
+def github_token(owner, repo):
     app = var("github_app")
     if app:
-        r = run(["lunar", "github-app", "get-token", app, "--permission", "contents=read"])
+        # Mint for the ruleset's repo, not the component's org: narrower, and it
+        # works when the ruleset lives in another org.
+        r = run(["lunar", "github-app", "get-token", app, "--permission", "contents=read",
+                 "--owner", owner, "--repo", repo])
         if r.returncode == 0 and r.stdout.strip():
             log(f"GitHub auth: GitHub App {app}")
             return r.stdout.strip()
@@ -155,7 +170,7 @@ def ruleset_url(ruleset):
         location, ref = spec.rsplit("@", 1)
         owner, repo, path = location.split("/", 2)
         headers = {"Accept": "application/vnd.github.raw"}
-        token = github_token()
+        token = github_token(owner, repo)
         if token:
             headers["Authorization"] = f"Bearer {token}"
         url = f"https://api.github.com/repos/{owner}/{repo}/contents/{path}?ref={ref}"
@@ -188,7 +203,7 @@ def fetch_ruleset(ruleset, dest):
             body = resp.read()
     except urllib.error.HTTPError as e:
         raise ScanFailed(f"ruleset fetch failed: HTTP {e.code} for {ruleset}") from e
-    except (urllib.error.URLError, OSError) as e:
+    except Exception as e:  # URLError, OSError, http.client.IncompleteRead, ...
         raise ScanFailed(f"ruleset fetch failed: {getattr(e, 'reason', e)} for {ruleset}") from e
     if not body:
         raise ScanFailed(f"ruleset fetch returned an empty file for {ruleset}")
@@ -197,7 +212,7 @@ def fetch_ruleset(ruleset, dest):
     return hashlib.sha256(body).hexdigest()
 
 
-def rule_counts(path):
+def load_rules(path):
     r = run(["yq", "-o=json", "-I=0", ".", path])
     if r.returncode != 0:
         raise ScanFailed(f"the ruleset isn't valid YAML: {r.stderr.strip()[:200]}")
@@ -205,13 +220,30 @@ def rule_counts(path):
         rules = (json.loads(r.stdout) or {}).get("rules") or []
     except (ValueError, AttributeError) as e:
         raise ScanFailed(f"the ruleset isn't a Semgrep rules file: {e}") from e
+    if not isinstance(rules, list) or not all(isinstance(x, dict) for x in rules):
+        raise ScanFailed("the ruleset isn't a Semgrep rules file: `rules` isn't a list of rules")
+    return rules
+
+
+def rule_counts(rules):
     by_language = {}
     for rule in rules:
         langs = {RULE_LANGUAGE_ALIASES.get(l, l) for l in (rule.get("languages") or [])}
         for lang in langs:
             by_language[lang] = by_language.get(lang, 0) + 1
     ids = {str(rule.get("id")) for rule in rules if rule.get("id")}
-    return len(rules), dict(sorted(by_language.items(), key=lambda kv: (-kv[1], kv[0]))), ids
+    return dict(sorted(by_language.items(), key=lambda kv: (-kv[1], kv[0]))), ids
+
+
+def is_text_rule(rule):
+    langs = set(rule.get("languages") or [])
+    return bool(langs) and langs <= TEXT_LANGUAGES
+
+
+def write_rules(path, rules):
+    # JSON is valid YAML, so Semgrep reads it as a rules file.
+    with open(path, "w") as f:
+        json.dump({"rules": rules}, f)
 
 
 # ---------------------------------------------------------------- inventory
@@ -242,34 +274,49 @@ def language_of(path):
 
 
 def inventory():
-    """Tracked files under the working directory, plus submodule paths."""
-    r = run(["git", "ls-files", "-s", "-z"])
+    """Tracked files under the working directory, plus submodules and symlinks.
+
+    Names are bytes to git; os.fsdecode keeps a non-UTF-8 name usable as a path.
+    Semgrep skips symlinks, and a tracked target is scanned on its own.
+    """
+    r = subprocess.run(["git", "ls-files", "-s", "-z"], capture_output=True)
     if r.returncode != 0:
-        raise ScanFailed(f"git ls-files failed: {r.stderr.strip()[:200]}")
-    files, submodules = [], []
-    for entry in r.stdout.split("\0"):
+        raise ScanFailed(f"git ls-files failed: {os.fsdecode(r.stderr).strip()[:200]}")
+    files, submodules, symlinks = [], [], []
+    for entry in r.stdout.split(b"\0"):
         if not entry:
             continue
-        meta, _, path = entry.partition("\t")
-        (submodules if meta.startswith("160000") else files).append(path)
-    return files, submodules
+        meta, _, raw = entry.partition(b"\t")
+        path = os.fsdecode(raw)
+        if meta.startswith(b"160000"):
+            submodules.append(path)
+        elif meta.startswith(b"120000"):
+            symlinks.append(path)
+        else:
+            files.append(path)
+    return files, submodules, symlinks
 
 
 def prepare_ignore_file():
     """Turn off Semgrep's built-in ignore list unless the repo has its own file.
 
     An empty .semgrepignore at the project root replaces the built-in list, so
-    scope is the inventory minus the central `exclude` in every repo.
+    scope is the inventory minus the central `exclude` in every repo. Returns the
+    repo's file (if any) and the path this run created, to remove afterwards.
     """
     r = run(["git", "rev-parse", "--show-toplevel"])
     root = r.stdout.strip() if r.returncode == 0 else "."
     path = os.path.join(root, ".semgrepignore")
     if os.path.isfile(path):
+        tracked = bool(run(["git", "-C", root, "ls-files", "--", ".semgrepignore"]).stdout.strip())
         with open(path, "rb") as f:
-            return {"file": ".semgrepignore", "sha256": hashlib.sha256(f.read()).hexdigest()}
+            info = {"file": ".semgrepignore", "sha256": hashlib.sha256(f.read()).hexdigest()}
+        if not tracked:
+            info["tracked"] = False
+        return info, None
     with open(path, "w"):
         pass
-    return None
+    return None, path
 
 
 # ---------------------------------------------------------------- scan
@@ -278,10 +325,9 @@ def prepare_ignore_file():
 def resource_limits():
     """Workers and per-file memory from the pod's cgroup limits.
 
-    Semgrep sizes --jobs from the node's CPU count, so a 2-CPU pod on a big node
-    would start a worker per node CPU and multiply memory past the pod's limit.
-    The per-file cap turns a runaway file into an out_of_memory gap instead of
-    an OOM-kill, which would leave no record at all.
+    Semgrep already sizes its workers from the CPU quota; passing the same figure
+    puts it in the record. The per-file memory cap is the guard: a runaway file
+    becomes an out_of_memory gap instead of an OOM-kill that would leave no record.
     """
     jobs = os.cpu_count() or 1
     try:
@@ -416,17 +462,34 @@ def classify(files, in_scope_langs, excludes, accepted, report):
     }
 
 
-def suppressed(result):
-    """A result on a line carrying a nosem/nosemgrep comment. CE's JSON reports
-    `extra.lines` as "requires login", so read the lines from the checkout."""
-    try:
-        with open(result["path"], encoding="utf-8", errors="replace") as f:
-            lines = f.read().splitlines()
-    except OSError:
+def _nosem_covers(match, rule_ids):
+    if not match:
         return False
-    start = result.get("start", {}).get("line", 1)
-    end = result.get("end", {}).get("line", start)
-    return any("nosem" in lines[i - 1] for i in range(start, end + 1) if 0 < i <= len(lines))
+    ids = match.group("ids")
+    if not ids:
+        return True
+    return any(any(r == i or r.endswith("." + i) for r in rule_ids)
+               for i in re.split(r"[,\s]+", ids.strip()) if i)
+
+
+def suppressed(result, rule_ids, cache):
+    """Semgrep's rule: a nosem comment on the match's first line, or alone on the
+    line above, optionally scoped to rule IDs. CE's JSON reports `extra.lines` as
+    "requires login", so the lines come from the checkout."""
+    path = result.get("path", "")
+    if path not in cache:
+        try:
+            with open(path, encoding="utf-8", errors="replace") as f:
+                cache[path] = f.read().splitlines()
+        except OSError:
+            cache[path] = []
+    lines = cache[path]
+    start = result.get("start", {}).get("line", 0)
+    if not 0 < start <= len(lines):
+        return False
+    if _nosem_covers(NOSEM_INLINE.search(lines[start - 1]), rule_ids):
+        return True
+    return start > 1 and _nosem_covers(NOSEM_PREVIOUS_LINE.match(lines[start - 2]), rule_ids)
 
 
 def rule_id(check_id, ids):
@@ -438,16 +501,16 @@ def rule_id(check_id, ids):
     return max(tails, key=len) if tails else check_id
 
 
-def findings(report, ids=frozenset()):
+def findings(results, ids=frozenset()):
     counts = {"critical": 0, "high": 0, "medium": 0, "low": 0}
-    issues, quiet = [], []
-    for res in report.get("results") or []:
+    issues, quiet, cache = [], [], {}
+    for res in results:
         entry = {
             "rule": rule_id(res.get("check_id", ""), ids),
             "file": res.get("path", ""),
             "line": res.get("start", {}).get("line"),
         }
-        if suppressed(res):
+        if suppressed(res, {entry["rule"], res.get("check_id", "")}, cache):
             quiet.append(entry)
             continue
         sev = SEVERITY.get(str(res.get("extra", {}).get("severity", "")).upper(), "low")
@@ -490,6 +553,7 @@ def main():
     }
     payload = {"source": source}
     workdir = tempfile.mkdtemp(prefix="semgrep-auto-")
+    created_ignore = None
     try:
         rules_path = os.path.join(workdir, "rules.yaml")
         digest = fetch_ruleset(ruleset, rules_path)
@@ -497,33 +561,54 @@ def main():
         pinned = var("ruleset_sha256").strip().lower()
         if pinned and pinned != digest:
             raise ScanFailed(f"ruleset sha256 mismatch: pinned {pinned}, fetched {digest}")
-        total, by_lang, ids = rule_counts(rules_path)
-        if total == 0:
+        rules = load_rules(rules_path)
+        if not rules:
             raise ScanFailed("the ruleset has no rules")
-        scan["ruleset"].update({"rules": total, "rules_by_language": by_lang})
+        by_lang, ids = rule_counts(rules)
+        scan["ruleset"].update({"rules": len(rules), "rules_by_language": by_lang})
 
-        files, submodules = inventory()
+        files, submodules, symlinks = inventory()
         in_scope = set(split_list(var("languages", DEFAULT_LANGUAGES)))
         excludes = split_list(var("exclude"))
         accepted = parse_accepted(var("accepted_gaps"))
-        repo_ignore = prepare_ignore_file()
+        repo_ignore, created_ignore = prepare_ignore_file()
 
         try:
             budget = int(var("time_budget_sec", "1200") or "1200")
         except ValueError:
             budget = 1200
+        deadline = t0 + budget
         jobs, max_memory_mb = resource_limits()
         scan["limits"] = {"jobs": jobs, "max_memory_mb": max_memory_mb, "time_budget_sec": budget}
-        report = run_semgrep(rules_path, excludes, budget, os.path.join(workdir, "out.json"),
-                             jobs, max_memory_mb)
-        if not (report.get("paths", {}).get("scanned") or []):
+
+        # Two passes: language rules decide coverage, because generic/regex
+        # rules reach every file and would mark it scanned whether or not a rule
+        # for its language ran. Text rules still add findings.
+        reports = {}
+        for kind, subset in (("lang", [r for r in rules if not is_text_rule(r)]),
+                             ("text", [r for r in rules if is_text_rule(r)])):
+            if not subset:
+                reports[kind] = {}
+                continue
+            remaining = int(deadline - time.monotonic())
+            if remaining <= 0:
+                raise ScanFailed(f"time budget of {budget} s exceeded")
+            subset_path = os.path.join(workdir, f"rules-{kind}.json")
+            write_rules(subset_path, subset)
+            reports[kind] = run_semgrep(subset_path, excludes, remaining,
+                                        os.path.join(workdir, f"out-{kind}.json"), jobs, max_memory_mb)
+        if not any(r.get("paths", {}).get("scanned") for r in reports.values()):
             raise ScanFailed("semgrep scanned 0 files")
+        report = reports["lang"]
 
         coverage = classify(files, in_scope, excludes, accepted, report)
         coverage["repo_ignore"] = repo_ignore
         if submodules:
             coverage["submodules"] = sorted(submodules)
-        counts, issues, quiet = findings(report, ids)
+        if symlinks:
+            coverage["symlinks"] = sorted(symlinks)
+        results = (reports["lang"].get("results") or []) + (reports["text"].get("results") or [])
+        counts, issues, quiet = findings(results, ids)
         coverage["suppressed"] = quiet
 
         scan.update({"status": "completed", "error": "", "coverage": coverage})
@@ -539,7 +624,15 @@ def main():
     except ScanFailed as e:
         scan.update({"status": "failed", "error": str(e)})
         log(f"scan failed: {e}")
+    except Exception as e:  # anything unexpected still records a failed attempt
+        scan.update({"status": "failed", "error": f"{type(e).__name__}: {str(e)[:300]}"})
+        log(f"scan failed unexpectedly: {type(e).__name__}: {e}")
     finally:
+        if created_ignore:
+            try:
+                os.remove(created_ignore)
+            except OSError:
+                pass
         scan["finished_at"] = now()
         scan["duration_ms"] = int((time.monotonic() - t0) * 1000)
 

@@ -14,8 +14,10 @@ FAILS=0
 mkdir -p "$WORK/bin"
 cat > "$WORK/bin/lunar" <<'STUB'
 #!/bin/bash
-# `lunar collect -j .sast -` saves the payload; anything else (github-app) fails.
+# `lunar collect -j .sast -` saves the payload; `lunar github-app get-token`
+# logs its arguments and prints a fake token.
 if [ "$1" = "collect" ]; then cat > "$LUNAR_STUB_OUT"; exit 0; fi
+if [ "$1" = "github-app" ]; then echo "$*" >> "$LUNAR_STUB_OUT.app"; echo fake-token; exit 0; fi
 exit 1
 STUB
 chmod +x "$WORK/bin/lunar"
@@ -92,6 +94,54 @@ printf 'def add(a, b):\n    return a + b\n' > "$WORK/ignore-all/src/util.py"
 printf '*\n' > "$WORK/ignore-all/.semgrepignore"
 commit "$WORK/ignore-all"
 
+# Files only text rules reach: no C++ rules, an extension Semgrep doesn't map to
+# TypeScript, a Dockerfile name it doesn't target, plus a tracked symlink.
+mkdir -p "$WORK/untargeted/src" "$WORK/untargeted/web" "$WORK/untargeted/bin"
+git -C "$WORK/untargeted" init -q
+printf 'export const x = 1; // TODO\n' > "$WORK/untargeted/src/app.ts"
+printf '// TODO\nint main() { return 0; }\n' > "$WORK/untargeted/src/main.cpp"
+printf 'export function run(c: string) { return eval(c); } // TODO\n' > "$WORK/untargeted/web/server.mts"
+printf 'FROM alpine\nUSER root\n# TODO\n' > "$WORK/untargeted/Dockerfile.prod"
+ln -s ../src/app.ts "$WORK/untargeted/bin/app.ts"
+commit "$WORK/untargeted"
+
+# Semgrep's own nosemgrep cases, checked against Semgrep itself below.
+mkdir -p "$WORK/nosem"
+git -C "$WORK/nosem" init -q
+cat > "$WORK/nosem/a.py" <<'PY'
+import subprocess
+def f(x):
+    subprocess.call(x, shell=True)  # nosemgrep
+    subprocess.call(x, shell=True)  # nosemgrep: some.other.rule-id
+    subprocess.call(x, shell=True)  # nosemgrep: test.python.subprocess-shell-true
+    subprocess.call(x, shell=True)  # nosemgrep: subprocess-shell-true
+    subprocess.call(x, shell=True)  # NOSEM
+    subprocess.call(x + "nosemantics", shell=True)
+    # nosemgrep
+    subprocess.call(x, shell=True)
+    y = 1  # nosemgrep
+    subprocess.call(x, shell=True)
+    subprocess.call(x, shell=True)  # nosemgrep:test.python.subprocess-shell-true,other
+PY
+commit "$WORK/nosem"
+
+# A tracked file whose name isn't UTF-8.
+mkdir -p "$WORK/latin1/src"
+git -C "$WORK/latin1" init -q
+printf 'def add(a, b):\n    return a + b\n' > "$WORK/latin1/src/$(printf 'caf\xe9.py')"
+printf 'def ok():\n    return 1\n' > "$WORK/latin1/src/ok.py"
+commit "$WORK/latin1"
+
+# A semgrep that writes JSON of the wrong shape, to hit an unexpected exception.
+mkdir -p "$WORK/fakebin"
+cat > "$WORK/fakebin/semgrep" <<'FAKE'
+#!/bin/bash
+if [ "$1" = "--version" ]; then echo 1.188.0; exit 0; fi
+while [ $# -gt 0 ]; do [ "$1" = "--json-output" ] && out=$2; shift; done
+echo '{"paths": "oops", "results": [], "errors": []}' > "$out"
+FAKE
+chmod +x "$WORK/fakebin/semgrep"
+
 echo "== turned off: an empty ruleset"
 run_case not-configured "$WORK/clean" LUNAR_VAR_RULESET=""
 check_rc0 not-configured
@@ -149,6 +199,36 @@ run_case tests-in-scope "$WORK/tests-only" LUNAR_VAR_RULESET="$RULES"
 check tests-in-scope '.scan.coverage.status == "complete" and .findings.high == 1' "tests/test_util.py is analyzed and its finding counts"
 check tests-in-scope '.scan.coverage.repo_ignore == null' "no repo ignore file recorded"
 
+echo "== coverage counts language rules only (text rules reach every file)"
+run_case untargeted "$WORK/untargeted" LUNAR_VAR_RULESET="file://$HERE/rules/with-text-rules.yaml"
+check untargeted '.scan.coverage.status == "incomplete"' "coverage incomplete"
+check untargeted '[.scan.coverage.gaps[] | select(.reason == "not_targeted") | .file] | sort == ["Dockerfile.prod","src/main.cpp","web/server.mts"]' "C++, .mts and Dockerfile.prod are not_targeted"
+check untargeted '.scan.coverage.analyzed == 1 and .scan.coverage.inventory.in_scope == 4' "only src/app.ts counts as analyzed"
+check untargeted '[.issues[] | select(.rule == "test.generic.todo-marker") | .file] | sort == ["Dockerfile.prod","src/app.ts","src/main.cpp","web/server.mts"]' "text-rule findings still count, on every file"
+check untargeted '.scan.coverage.symlinks == ["bin/app.ts"] and ([.scan.coverage.gaps[].file] | index("bin/app.ts") == null)' "a tracked symlink is listed, not a gap"
+
+echo "== nosemgrep matches Semgrep's own suppression"
+run_case nosem "$WORK/nosem" LUNAR_VAR_RULESET="$RULES"
+native=$(cd "$WORK/nosem" && semgrep scan --config "$HERE/rules/rules.yaml" --json --metrics=off --disable-version-check --quiet . 2>/dev/null | jq -c '[.results[].start.line] | sort')
+check nosem "([.issues[].line] | sort) == $native and $native == [4,8,12]" "counted lines equal Semgrep's own report ($native)"
+check nosem '([.scan.coverage.suppressed[].line] | sort) == [3,5,6,7,10,13]' "the rest are listed as suppressed"
+
+echo "== a non-UTF-8 file name"
+run_case latin1 "$WORK/latin1" LUNAR_VAR_RULESET="$RULES"
+check_rc0 latin1
+check latin1 '.scan.status == "completed" and .scan.coverage.inventory.in_scope == 2' "completes with both files in scope"
+
+echo "== the scratch .semgrepignore doesn't outlive the run"
+if [ ! -e "$WORK/clean/.semgrepignore" ]; then echo "ok    clean: no .semgrepignore left behind"
+else echo "FAIL  clean: left a .semgrepignore behind"; FAILS=$((FAILS + 1)); fi
+
+echo "== a GitHub App token is scoped to the ruleset's repo"
+run_case app-token "$WORK/clean" LUNAR_VAR_RULESET="github://acme/security-rules/semgrep/rules.yaml@0123abc" \
+    LUNAR_VAR_GITHUB_APP=lunar-lib https_proxy=http://127.0.0.1:9 HTTPS_PROXY=http://127.0.0.1:9
+check app-token '.scan.status == "failed"' "the fetch fails offline, as recorded"
+if grep -q -- "--owner acme --repo security-rules" "$WORK/app-token.json.app" 2>/dev/null; then echo "ok    app-token: minted with --owner acme --repo security-rules"
+else echo "FAIL  app-token: get-token args were: $(cat "$WORK/app-token.json.app" 2>/dev/null)"; FAILS=$((FAILS + 1)); fi
+
 echo "== failures: each writes only a failed record and exits 0"
 run_case sha-mismatch "$WORK/clean" LUNAR_VAR_RULESET="$RULES" LUNAR_VAR_RULESET_SHA256="0000"
 check_rc0 sha-mismatch
@@ -165,6 +245,9 @@ run_case ignore-all "$WORK/ignore-all" LUNAR_VAR_RULESET="$RULES"
 check ignore-all '.scan.status == "failed" and .scan.error == "semgrep scanned 0 files"' "a repo ignore of * fails instead of looking clean"
 run_case budget "$WORK/clean" LUNAR_VAR_RULESET="$RULES" LUNAR_VAR_TIME_BUDGET_SEC=1
 check budget '.scan.status == "failed" and (.scan.error | startswith("time budget"))' "an exceeded time budget fails the attempt"
+run_case unexpected "$WORK/clean" LUNAR_VAR_RULESET="$RULES" PATH="$WORK/fakebin:$PATH"
+check_rc0 unexpected
+check unexpected '.scan.status == "failed" and (.scan.error | startswith("AttributeError"))' "an unexpected exception still records a failed attempt"
 run_case unknown-source "$WORK/clean" LUNAR_VAR_RULESET="ftp://example.com/rules.yaml"
 check unknown-source '.scan.status == "failed"' "an unsupported ruleset source fails the attempt"
 

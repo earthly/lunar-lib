@@ -49,7 +49,9 @@ collectors:
 
 The `github-app` collector requires a `GH_TOKEN` secret for GitHub API access.
 
-The `running-in-prs` collector queries the Lunar Hub database to verify PR scanning. It uses `lunar sql connection-string` to obtain database credentials. If unavailable, the collector skips silently. Don't combine it with `auto` on the same component: it writes `.sast` from other commits' data.
+The `running-in-prs` collector queries the Lunar Hub database to verify PR scanning. It uses `lunar sql connection-string` to obtain database credentials. If unavailable, the collector skips silently.
+
+**Use `auto` as the only `.sast` writer on a component.** Run it with `include: [auto]`. Don't add `running-in-prs` (it writes `.sast` from other commits' data), `cli`, or another scanner's collector that writes `.sast.findings` (for example `codeql`'s `cicd`) on the same component. When two collectors write these paths, `.sast.issues` mixes both tools and the counts come from whichever record is newer. A config that imports `semgrep` and `codeql` without `include:` does exactly that.
 
 ### Running Semgrep CE with `auto`
 
@@ -66,16 +68,18 @@ Rules maintained by Semgrep are licensed for internal use only and may not be re
 **Coverage** is judged against the repo's own tracked files (`git ls-files`), not against Semgrep's file list:
 - Each file's language comes from its extension, shebang or name.
 - Files in `languages` must be fully analyzed, minus anything matching `exclude`.
-- Every other in-scope file is listed as a gap: `partial_parse` (with the line), `timeout`, `out_of_memory`, `too_large`, `analysis_failed`, `ignored_by_repo` (the repo's `.semgrepignore`) or `not_targeted` (no rule for its language).
+- Only language rules count toward coverage. Generic and regex rules match text in every file, so they run in a separate pass that adds findings but never marks a file as scanned.
+- Every other in-scope file is listed as a gap: `partial_parse` (with the line), `timeout`, `out_of_memory`, `too_large`, `analysis_failed`, `ignored_by_repo` (the repo's `.semgrepignore`) or `not_targeted`. `not_targeted` covers a language the ruleset has no rules for, and a file Semgrep doesn't map to its language, such as `.mts` or `Dockerfile.prod`.
+- Tracked symlinks are listed separately, because Semgrep skips them and scans the target file on its own.
 - A gap matching `accepted_gaps` stays listed but is marked accepted, which makes the status `complete_with_exceptions`.
 - Semgrep's built-in ignore list is switched off so that scope comes only from `exclude`.
-- Results on lines carrying a `nosemgrep` comment are listed under `suppressed` and not counted.
+- Results that Semgrep's own `nosemgrep` rules would suppress are listed under `suppressed` and not counted. That means a `nosemgrep` comment on the match's line or alone on the line above, honoring any rule IDs after `nosemgrep:`.
 
 Semgrep reports a file it could only partly parse only when a rule needed the part it couldn't parse, so the gaps you see depend on the ruleset.
 
 **Every attempt writes `.sast.scan` and exits 0**, failures included:
 - `status: failed` with an `error` covers an unreachable or mismatched ruleset, a Semgrep error, unreadable output, 0 files scanned, or an exceeded `time_budget_sec`.
-- The newest run of a code collector at a commit replaces its earlier runs, so a failed rerun can't leave an older result in place.
+- From Hub 4.15.0, the newest run of a code collector at a commit replaces its earlier runs, so a failed rerun can't leave an older result in place.
 - A run that crashes before writing anything (an OOM-kill, for example) does leave the older result in place.
 
 The `sast` policy's `scan-coverage` and `scan-findings` checks read this record.
