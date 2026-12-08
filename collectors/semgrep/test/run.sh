@@ -113,6 +113,7 @@ check clean '.findings.total == 0 and .summary.has_high == false' "no findings"
 check clean '.scan.git_sha | test("^[0-9a-f]{40}$")' "records the scanned commit"
 check clean '(.scan.ruleset.sha256 | test("^[0-9a-f]{64}$")) and .scan.ruleset.rules == 4' "records ruleset hash and rule count"
 check clean '.scan.scanner.name == "semgrep" and (.scan.scanner.version | length) > 0' "records the scanner version"
+check clean '.scan.limits.jobs >= 1 and .scan.limits.jobs <= 4 and .scan.limits.time_budget_sec == 1200' "records the worker cap and time budget"
 
 echo "== partial: repo ignore hides an in-scope directory, a bash file partially parses"
 run_case mixed "$WORK/mixed" LUNAR_VAR_RULESET="$RULES" LUNAR_VAR_EXCLUDE="tests"

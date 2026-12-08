@@ -11,6 +11,7 @@ import datetime
 import fnmatch
 import hashlib
 import json
+import math
 import os
 import subprocess
 import sys
@@ -274,11 +275,42 @@ def prepare_ignore_file():
 # ---------------------------------------------------------------- scan
 
 
-def run_semgrep(rules_path, excludes, budget, out_path):
+def resource_limits():
+    """Workers and per-file memory from the pod's cgroup limits.
+
+    Semgrep sizes --jobs from the node's CPU count, so a 2-CPU pod on a big node
+    would start a worker per node CPU and multiply memory past the pod's limit.
+    The per-file cap turns a runaway file into an out_of_memory gap instead of
+    an OOM-kill, which would leave no record at all.
+    """
+    jobs = os.cpu_count() or 1
+    try:
+        with open("/sys/fs/cgroup/cpu.max") as f:
+            quota, period = f.read().split()[:2]
+        if quota != "max":
+            jobs = math.ceil(int(quota) / int(period))
+    except (OSError, ValueError):
+        pass
+    jobs = max(1, min(jobs, 4))
+    max_memory_mb = 0
+    try:
+        with open("/sys/fs/cgroup/memory.max") as f:
+            raw = f.read().strip()
+        if raw != "max":
+            max_memory_mb = int(int(raw) * 0.7 / jobs / (1024 * 1024))
+    except (OSError, ValueError):
+        pass
+    return jobs, max_memory_mb
+
+
+def run_semgrep(rules_path, excludes, budget, out_path, jobs, max_memory_mb):
     cmd = [
         "semgrep", "scan", "--config", rules_path, "--json-output", out_path,
         "--verbose", "--metrics=off", "--disable-version-check", "--disable-nosem",
+        "--jobs", str(jobs),
     ]
+    if max_memory_mb > 0:
+        cmd += ["--max-memory", str(max_memory_mb)]
     for pattern in excludes:
         cmd += ["--exclude", pattern]
     cmd.append(".")
@@ -480,7 +512,10 @@ def main():
             budget = int(var("time_budget_sec", "1200") or "1200")
         except ValueError:
             budget = 1200
-        report = run_semgrep(rules_path, excludes, budget, os.path.join(workdir, "out.json"))
+        jobs, max_memory_mb = resource_limits()
+        scan["limits"] = {"jobs": jobs, "max_memory_mb": max_memory_mb, "time_budget_sec": budget}
+        report = run_semgrep(rules_path, excludes, budget, os.path.join(workdir, "out.json"),
+                             jobs, max_memory_mb)
         if not (report.get("paths", {}).get("scanned") or []):
             raise ScanFailed("semgrep scanned 0 files")
 
