@@ -94,6 +94,16 @@ When a collector has the service ID but can't read the service, it records the I
 }
 ```
 
+A collector that reuses an earlier result instead of calling the on-call tool (the pagerduty collector's `cache_hours`) writes that result again with `.oncall.cache`: when the result was read from the tool, and the commit it came from (`pr` is `null` on the default branch). Policies judge a reused result like a fresh one.
+
+```json
+{
+  "oncall": {
+    "cache": { "fetched_at": "2026-12-08T04:00:12Z", "git_sha": "1a2b3c4d5e6f…", "pr": null }
+  }
+}
+```
+
 Each collector (or sub-collector) records only what it searched, so `.oncall.service_lookup` can sit next to a `.oncall.service` that another one found; `.oncall.service.id` decides whether the component is mapped. `.oncall.source` alone doesn't mean "unmapped": the pagerduty and opsgenie collectors write it before an API call that can fail.
 
 ## Key Policy Paths

@@ -52,4 +52,4 @@ fi
 SEARCHED=()
 resolve_from_backstage_json "$COMPONENT_JSON"
 [ -n "$SERVICE_ID" ] || finish_unresolved "Annotate the Component, its System or its Domain in Backstage with ${ANNOTATION_KEYS//,/ or }."
-collect_pagerduty
+reuse_cached_result || collect_pagerduty
