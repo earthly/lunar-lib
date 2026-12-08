@@ -59,7 +59,7 @@ The `running-in-prs` collector queries the Lunar Hub database to verify PR scann
 
 ### Running Semgrep CE with `auto`
 
-`auto` does nothing until `ruleset` names a ruleset, so importing or upgrading this plugin doesn't start scans or rule fetches. `ruleset` takes a `github://owner/repo/path@commit` URI, an https URL, a `file://` path inside the image, or a Semgrep Registry name such as `p/default`.
+`auto` has no default ruleset. Until `ruleset` names one, its run fails with a message asking for it. It scans nothing, fetches nothing and writes nothing, so every Component JSON and check result stays as it was. To keep the plugin without `auto`, use `exclude: [auto]`. `ruleset` takes a `github://owner/repo/path@commit` URI, an https URL, a `file://` path inside the image, or a Semgrep Registry name such as `p/default`.
 
 Rules maintained by Semgrep are licensed for internal use only and may not be redistributed, so the image ships the engine and no rules. Use a ruleset you own or are licensed to use. A registry ruleset is fetched from semgrep.dev on every scan and changes over time, so an old scan can't be repeated exactly, although its sha256 is recorded. For reproducible evidence, keep an exact copy of the ruleset in a private repository, pin it by commit, and set `ruleset_sha256`.
 

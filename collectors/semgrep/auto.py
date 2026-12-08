@@ -547,12 +547,15 @@ def collect(payload):
 
 
 def main():
-    # Off until config names a ruleset, so an existing `semgrep` import neither
-    # scans nor fetches rules after an upgrade.
+    # No default ruleset: nothing is scanned or fetched until config names one,
+    # and the run fails so the missing setting is visible. Writing nothing keeps
+    # every Component JSON and verdict as it was.
     ruleset = var("ruleset", "").strip()
     if not ruleset:
-        log("no ruleset configured, so there's nothing to scan; set `ruleset` to enable it")
-        return 0
+        log("no ruleset configured. Set the `ruleset` input to a ruleset you own or "
+            "are licensed to use (for example p/default where Semgrep's license permits), "
+            "or leave auto out with `exclude: [auto]`.")
+        return 1
 
     started = now()
     t0 = time.monotonic()

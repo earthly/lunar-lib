@@ -155,7 +155,7 @@ echo '{"paths": "oops", "results": [], "errors": []}' > "$out"
 FAKE
 chmod +x "$WORK/fakebin/semgrep"
 
-echo "== an existing import with no ruleset behaves as before: no scan, no fetch, no record"
+echo "== an existing import with no ruleset: the run fails visibly, with no scan, fetch or record"
 MANIFEST="$HERE/../lunar-collector.yml"
 if [ -f "$MANIFEST" ] && [ "$(yq -o=json '.inputs.ruleset.default' "$MANIFEST")" = '""' ]; then
     echo "ok    manifest: ruleset defaults to an empty string"
@@ -169,7 +169,9 @@ for variant in unset empty; do
     else
         run_case "$name" "$WORK/clean" LUNAR_VAR_RULESET="" PATH="$WORK/spybin:$PATH" PYTHONPATH="$HERE/netguard" NETGUARD_LOG="$WORK/net-$name.log"
     fi
-    check_rc0 "$name"
+    if [ "$(cat "$WORK/$name.rc")" = "1" ] && grep -q "no ruleset configured" "$WORK/$name.err"; then
+        echo "ok    $name: exits 1 and says to set ruleset"
+    else echo "FAIL  $name: exit $(cat "$WORK/$name.rc"), stderr: $(tail -1 "$WORK/$name.err")"; FAILS=$((FAILS + 1)); fi
     if [ ! -e "$WORK/$name.json" ] && [ ! -e "$WORK/$name.json.app" ]; then echo "ok    $name: no record and no lunar call"
     else echo "FAIL  $name: called lunar"; FAILS=$((FAILS + 1)); fi
     if [ ! -s "$WORK/semgrep-calls.log" ]; then echo "ok    $name: semgrep never ran"
