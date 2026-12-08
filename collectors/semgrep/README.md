@@ -42,8 +42,12 @@ collectors:
   - uses: github://earthly/lunar-lib/collectors/semgrep@v1.0.0
     on: ["domain:your-domain"]  # Or use tags like [backend, python]
     include:
-      - auto            # Semgrep CE on every commit, with Semgrep's p/default
+      - auto            # Semgrep CE on every commit
     with:
+      # A ruleset you own or are licensed to use, pinned by commit:
+      ruleset: github://your-org/security-rules/semgrep/rules.yaml@<commit>
+      ruleset_sha256: <sha256 of that file>
+      # or, where Semgrep's license permits (internal use): ruleset: p/default
       exclude: "tests,**/testdata"
 ```
 
@@ -55,22 +59,16 @@ The `running-in-prs` collector queries the Lunar Hub database to verify PR scann
 
 ### Running Semgrep CE with `auto`
 
-By default `auto` scans with Semgrep's curated `p/default` ruleset, fetched from the Semgrep Registry (`https://semgrep.dev/c/p/default`) on every scan, so the collector needs outbound access to semgrep.dev. `ruleset` can instead name another registry ruleset, a `github://owner/repo/path@commit` URI, an https URL or a `file://` path inside the image. Set it to an empty string to turn `auto` off.
+`auto` does nothing until `ruleset` names a ruleset, so importing or upgrading this plugin doesn't start scans or rule fetches. `ruleset` takes a `github://owner/repo/path@commit` URI, an https URL, a `file://` path inside the image, or a Semgrep Registry name such as `p/default`.
 
-Rules maintained by Semgrep are licensed for internal use only and may not be redistributed, so the image ships the engine and no rules. A registry ruleset changes over time, so an old scan can't be repeated exactly, although its sha256 is recorded. For reproducible evidence, keep an exact copy of the ruleset in a private repository, pin it by commit, and set `ruleset_sha256`:
-
-```yaml
-    with:
-      ruleset: github://your-org/security-rules/semgrep/p-default-2026-12-08.yaml@<commit>
-      ruleset_sha256: <sha256 of that file>
-```
+Rules maintained by Semgrep are licensed for internal use only and may not be redistributed, so the image ships the engine and no rules. Use a ruleset you own or are licensed to use. A registry ruleset is fetched from semgrep.dev on every scan and changes over time, so an old scan can't be repeated exactly, although its sha256 is recorded. For reproducible evidence, keep an exact copy of the ruleset in a private repository, pin it by commit, and set `ruleset_sha256`.
 
 **Coverage** is judged against the repo's own tracked files (`git ls-files`), not against Semgrep's file list:
 - Each file's language comes from its extension, shebang or name.
 - Files in `languages` must be fully analyzed, minus anything matching `exclude`.
 - Only language rules count toward coverage. Generic and regex rules match text in every file, so they run in a separate pass that adds findings but never marks a file as scanned.
 - Every other in-scope file is listed as a gap: `partial_parse` (with the line), `timeout`, `out_of_memory`, `too_large`, `analysis_failed`, `ignored_by_repo` (the repo's `.semgrepignore`) or `not_targeted`. `not_targeted` covers a language the ruleset has no rules for, and a file Semgrep doesn't map to its language, such as `.mts` or `Dockerfile.prod`.
-- Tracked symlinks are listed separately, because Semgrep skips them and scans the target file on its own.
+- Tracked symlinks are listed under `symlinks` with their targets and are never gaps. Semgrep skips links, a tracked target is judged on its own, and a target outside the repo is marked `target_tracked: false`.
 - A gap matching `accepted_gaps` stays listed but is marked accepted, which makes the status `complete_with_exceptions`.
 - Semgrep's built-in ignore list is switched off so that scope comes only from `exclude`.
 - Results that Semgrep's own `nosemgrep` rules would suppress are listed under `suppressed` and not counted. That means a `nosemgrep` comment on the match's line or alone on the line above, honoring any rule IDs after `nosemgrep:`.

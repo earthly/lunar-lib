@@ -18,6 +18,6 @@ image:
 test:
     FROM --pass-args +image
     WORKDIR /workspace
-    COPY auto.sh auto.py .
+    COPY auto.sh auto.py lunar-collector.yml .
     COPY --dir test .
     RUN ./test/run.sh

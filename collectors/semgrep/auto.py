@@ -277,7 +277,6 @@ def inventory():
     """Tracked files under the working directory, plus submodules and symlinks.
 
     Names are bytes to git; os.fsdecode keeps a non-UTF-8 name usable as a path.
-    Semgrep skips symlinks, and a tracked target is scanned on its own.
     """
     r = subprocess.run(["git", "ls-files", "-s", "-z"], capture_output=True)
     if r.returncode != 0:
@@ -295,6 +294,21 @@ def inventory():
         else:
             files.append(path)
     return files, submodules, symlinks
+
+
+def describe_symlinks(symlinks, files):
+    """Semgrep skips symlinks, so a link is never a gap: a tracked target is
+    judged on its own, and one outside the inventory is listed as untracked."""
+    tracked = set(files)
+    out = []
+    for link in sorted(symlinks):
+        try:
+            dest = os.readlink(link)
+        except OSError:
+            dest = ""
+        target = os.path.normpath(os.path.join(os.path.dirname(link), dest)) if dest else ""
+        out.append({"link": link, "target": target, "target_tracked": target in tracked})
+    return out
 
 
 def prepare_ignore_file():
@@ -533,11 +547,11 @@ def collect(payload):
 
 
 def main():
-    # Semgrep's curated registry set unless config says otherwise. It's fetched
-    # per scan, never shipped: Semgrep's rules may not be redistributed.
-    ruleset = var("ruleset", "p/default").strip()
+    # Off until config names a ruleset, so an existing `semgrep` import neither
+    # scans nor fetches rules after an upgrade.
+    ruleset = var("ruleset", "").strip()
     if not ruleset:
-        log("ruleset is set to empty, so auto is off")
+        log("no ruleset configured, so there's nothing to scan; set `ruleset` to enable it")
         return 0
 
     started = now()
@@ -606,7 +620,7 @@ def main():
         if submodules:
             coverage["submodules"] = sorted(submodules)
         if symlinks:
-            coverage["symlinks"] = sorted(symlinks)
+            coverage["symlinks"] = describe_symlinks(symlinks, files)
         results = (reports["lang"].get("results") or []) + (reports["text"].get("results") or [])
         counts, issues, quiet = findings(results, ids)
         coverage["suppressed"] = quiet

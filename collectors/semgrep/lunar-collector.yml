@@ -24,8 +24,8 @@ collectors:
       records the attempt in .sast.scan: scanner and ruleset versions, coverage
       against the repo's own file inventory (gaps, exclusions, suppressions) and
       findings. A failed attempt writes status failed instead of nothing, so a
-      rerun never leaves an older result in place. Uses Semgrep's p/default
-      ruleset unless `ruleset` names another; an empty `ruleset` turns it off.
+      rerun never leaves an older result in place. Does nothing until `ruleset`
+      is set.
     mainBash: auto.sh
     size: large
     hook:
@@ -67,8 +67,9 @@ collectors:
 
 inputs:
   ruleset:
-    description: Ruleset for `auto`, as a Semgrep Registry name (fetched on every scan), `github://owner/repo/path@commit` (read with the plugin's GitHub auth), an https URL, or a `file://` path in the image. Empty turns `auto` off.
-    default: "p/default"
+    # e.g. github://acme/security-rules/semgrep/rules.yaml@<commit> (a ruleset you own or license), or p/default where Semgrep's license permits (internal use)
+    description: Ruleset for `auto`, as `github://owner/repo/path@commit` (read with the plugin's GitHub auth), an https URL, a `file://` path in the image, or a Semgrep Registry name (fetched on every scan). Empty, the default, means `auto` does nothing.
+    default: ""
   ruleset_sha256:
     description: Expected sha256 of the fetched ruleset. A mismatch fails the attempt.
     default: ""

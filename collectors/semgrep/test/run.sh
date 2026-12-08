@@ -103,7 +103,20 @@ printf '// TODO\nint main() { return 0; }\n' > "$WORK/untargeted/src/main.cpp"
 printf 'export function run(c: string) { return eval(c); } // TODO\n' > "$WORK/untargeted/web/server.mts"
 printf 'FROM alpine\nUSER root\n# TODO\n' > "$WORK/untargeted/Dockerfile.prod"
 ln -s ../src/app.ts "$WORK/untargeted/bin/app.ts"
+ln -s /etc/hostname "$WORK/untargeted/bin/outside.sh"
 commit "$WORK/untargeted"
+
+# An untracked .semgrepignore, like one a local run left behind.
+mkdir -p "$WORK/leftover"
+git -C "$WORK/leftover" init -q
+printf 'def add(a, b):\n    return a + b\n' > "$WORK/leftover/util.py"
+commit "$WORK/leftover"
+: > "$WORK/leftover/.semgrepignore"
+
+# A semgrep that logs each call and runs the real one.
+mkdir -p "$WORK/spybin"
+printf '#!/bin/bash\necho "$*" >> "%s"\nexec %s "$@"\n' "$WORK/semgrep-calls.log" "$(command -v semgrep)" > "$WORK/spybin/semgrep"
+chmod +x "$WORK/spybin/semgrep"
 
 # Semgrep's own nosemgrep cases, checked against Semgrep itself below.
 mkdir -p "$WORK/nosem"
@@ -142,16 +155,39 @@ echo '{"paths": "oops", "results": [], "errors": []}' > "$out"
 FAKE
 chmod +x "$WORK/fakebin/semgrep"
 
-echo "== turned off: an empty ruleset"
-run_case not-configured "$WORK/clean" LUNAR_VAR_RULESET=""
-check_rc0 not-configured
-if [ ! -e "$WORK/not-configured.json" ]; then echo "ok    not-configured: writes nothing"
-else echo "FAIL  not-configured: wrote a payload"; FAILS=$((FAILS + 1)); fi
+echo "== an existing import with no ruleset behaves as before: no scan, no fetch, no record"
+MANIFEST="$HERE/../lunar-collector.yml"
+if [ -f "$MANIFEST" ] && [ "$(yq -o=json '.inputs.ruleset.default' "$MANIFEST")" = '""' ]; then
+    echo "ok    manifest: ruleset defaults to an empty string"
+else echo "FAIL  manifest: ruleset default is $(yq -o=json '.inputs.ruleset.default' "$MANIFEST" 2>&1)"; FAILS=$((FAILS + 1)); fi
+# "unset": no input at all (collector dev, older hubs); "empty": the hub applying the manifest default.
+for variant in unset empty; do
+    name="existing-$variant"
+    rm -f "$WORK/semgrep-calls.log" "$WORK/net-$name.log"
+    if [ "$variant" = unset ]; then
+        run_case "$name" "$WORK/clean" PATH="$WORK/spybin:$PATH" PYTHONPATH="$HERE/netguard" NETGUARD_LOG="$WORK/net-$name.log"
+    else
+        run_case "$name" "$WORK/clean" LUNAR_VAR_RULESET="" PATH="$WORK/spybin:$PATH" PYTHONPATH="$HERE/netguard" NETGUARD_LOG="$WORK/net-$name.log"
+    fi
+    check_rc0 "$name"
+    if [ ! -e "$WORK/$name.json" ] && [ ! -e "$WORK/$name.json.app" ]; then echo "ok    $name: no record and no lunar call"
+    else echo "FAIL  $name: called lunar"; FAILS=$((FAILS + 1)); fi
+    if [ ! -s "$WORK/semgrep-calls.log" ]; then echo "ok    $name: semgrep never ran"
+    else echo "FAIL  $name: semgrep ran: $(head -1 "$WORK/semgrep-calls.log")"; FAILS=$((FAILS + 1)); fi
+    if [ ! -s "$WORK/net-$name.log" ]; then echo "ok    $name: no network connection"
+    else echo "FAIL  $name: connected: $(head -1 "$WORK/net-$name.log")"; FAILS=$((FAILS + 1)); fi
+done
 
-echo "== default ruleset: p/default from the registry (network blocked here, so it fails)"
-run_case default-ruleset "$WORK/clean" https_proxy=http://127.0.0.1:9 HTTPS_PROXY=http://127.0.0.1:9
-check_rc0 default-ruleset
-check default-ruleset '.scan.ruleset.source == "p/default" and .scan.status == "failed" and (.scan.error | startswith("ruleset fetch failed"))' "an unset ruleset means p/default"
+echo "== controls for those checks: a configured ruleset does run semgrep and fetch"
+rm -f "$WORK/semgrep-calls.log"
+run_case spy-control "$WORK/clean" LUNAR_VAR_RULESET="$RULES" PATH="$WORK/spybin:$PATH"
+if [ -s "$WORK/semgrep-calls.log" ]; then echo "ok    spy-control: the semgrep spy records a configured scan"
+else echo "FAIL  spy-control: the spy saw nothing"; FAILS=$((FAILS + 1)); fi
+run_case registry "$WORK/clean" LUNAR_VAR_RULESET=p/default PYTHONPATH="$HERE/netguard" NETGUARD_LOG="$WORK/net-registry.log" \
+    https_proxy=http://127.0.0.1:9 HTTPS_PROXY=http://127.0.0.1:9
+check registry '.scan.ruleset.source == "p/default" and .scan.status == "failed" and (.scan.error | startswith("ruleset fetch failed"))' "a registry ruleset is fetched when named (offline here, so recorded as failed)"
+if [ -s "$WORK/net-registry.log" ]; then echo "ok    registry: the network guard records the fetch attempt"
+else echo "FAIL  registry: the network guard saw nothing"; FAILS=$((FAILS + 1)); fi
 
 echo "== complete and clean"
 run_case clean "$WORK/clean" LUNAR_VAR_RULESET="$RULES"
@@ -205,7 +241,14 @@ check untargeted '.scan.coverage.status == "incomplete"' "coverage incomplete"
 check untargeted '[.scan.coverage.gaps[] | select(.reason == "not_targeted") | .file] | sort == ["Dockerfile.prod","src/main.cpp","web/server.mts"]' "C++, .mts and Dockerfile.prod are not_targeted"
 check untargeted '.scan.coverage.analyzed == 1 and .scan.coverage.inventory.in_scope == 4' "only src/app.ts counts as analyzed"
 check untargeted '[.issues[] | select(.rule == "test.generic.todo-marker") | .file] | sort == ["Dockerfile.prod","src/app.ts","src/main.cpp","web/server.mts"]' "text-rule findings still count, on every file"
-check untargeted '.scan.coverage.symlinks == ["bin/app.ts"] and ([.scan.coverage.gaps[].file] | index("bin/app.ts") == null)' "a tracked symlink is listed, not a gap"
+check untargeted '.scan.coverage.symlinks == [{"link":"bin/app.ts","target":"src/app.ts","target_tracked":true},{"link":"bin/outside.sh","target":"/etc/hostname","target_tracked":false}]' "symlinks are listed with their targets"
+check untargeted '([.scan.coverage.gaps[].file] | (index("bin/app.ts") == null and index("bin/outside.sh") == null and index("src/app.ts") == null))' "a link to an analyzed tracked target is not a gap, and neither is its target"
+
+echo "== a generic-only ruleset never counts as language coverage"
+run_case generic-only "$WORK/untargeted" LUNAR_VAR_RULESET="file://$HERE/rules/generic-only.yaml"
+check generic-only '.scan.status == "completed" and .scan.coverage.status == "incomplete" and .scan.coverage.analyzed == 0' "completed, 0 files analyzed, coverage incomplete"
+check generic-only '[.scan.coverage.gaps[] | select(.reason == "not_targeted") | .file] | sort == ["Dockerfile.prod","src/app.ts","src/main.cpp","web/server.mts"]' "every in-scope file is not_targeted"
+check generic-only '.findings.low == 4' "its TODO findings still count"
 
 echo "== nosemgrep matches Semgrep's own suppression"
 run_case nosem "$WORK/nosem" LUNAR_VAR_RULESET="$RULES"
@@ -221,6 +264,12 @@ check latin1 '.scan.status == "completed" and .scan.coverage.inventory.in_scope 
 echo "== the scratch .semgrepignore doesn't outlive the run"
 if [ ! -e "$WORK/clean/.semgrepignore" ]; then echo "ok    clean: no .semgrepignore left behind"
 else echo "FAIL  clean: left a .semgrepignore behind"; FAILS=$((FAILS + 1)); fi
+
+echo "== an untracked .semgrepignore is recorded as untracked, and left alone"
+run_case leftover "$WORK/leftover" LUNAR_VAR_RULESET="$RULES"
+check leftover '.scan.coverage.repo_ignore.tracked == false' "repo_ignore says tracked: false"
+if [ -e "$WORK/leftover/.semgrepignore" ]; then echo "ok    leftover: the existing file is not deleted"
+else echo "FAIL  leftover: deleted a file it didn't create"; FAILS=$((FAILS + 1)); fi
 
 echo "== a GitHub App token is scoped to the ruleset's repo"
 run_case app-token "$WORK/clean" LUNAR_VAR_RULESET="github://acme/security-rules/semgrep/rules.yaml@0123abc" \
