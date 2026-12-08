@@ -92,11 +92,16 @@ printf 'def add(a, b):\n    return a + b\n' > "$WORK/ignore-all/src/util.py"
 printf '*\n' > "$WORK/ignore-all/.semgrepignore"
 commit "$WORK/ignore-all"
 
-echo "== not configured: no ruleset"
-run_case not-configured "$WORK/clean"
+echo "== turned off: an empty ruleset"
+run_case not-configured "$WORK/clean" LUNAR_VAR_RULESET=""
 check_rc0 not-configured
 if [ ! -e "$WORK/not-configured.json" ]; then echo "ok    not-configured: writes nothing"
 else echo "FAIL  not-configured: wrote a payload"; FAILS=$((FAILS + 1)); fi
+
+echo "== default ruleset: p/default from the registry (network blocked here, so it fails)"
+run_case default-ruleset "$WORK/clean" https_proxy=http://127.0.0.1:9 HTTPS_PROXY=http://127.0.0.1:9
+check_rc0 default-ruleset
+check default-ruleset '.scan.ruleset.source == "p/default" and .scan.status == "failed" and (.scan.error | startswith("ruleset fetch failed"))' "an unset ruleset means p/default"
 
 echo "== complete and clean"
 run_case clean "$WORK/clean" LUNAR_VAR_RULESET="$RULES"

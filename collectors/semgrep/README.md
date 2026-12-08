@@ -42,10 +42,8 @@ collectors:
   - uses: github://earthly/lunar-lib/collectors/semgrep@v1.0.0
     on: ["domain:your-domain"]  # Or use tags like [backend, python]
     include:
-      - auto            # Semgrep CE on every commit
+      - auto            # Semgrep CE on every commit, with Semgrep's p/default
     with:
-      ruleset: github://your-org/security-rules/semgrep/rules.yaml@<commit>
-      ruleset_sha256: <sha256 of that file>
       exclude: "tests,**/testdata"
 ```
 
@@ -55,9 +53,15 @@ The `running-in-prs` collector queries the Lunar Hub database to verify PR scann
 
 ### Running Semgrep CE with `auto`
 
-`auto` is off until `ruleset` is set. It takes a `github://owner/repo/path@commit` URI, an https URL, a `file://` path inside the image, or a Semgrep Registry name such as `p/default`.
+By default `auto` scans with Semgrep's curated `p/default` ruleset, fetched from the Semgrep Registry (`https://semgrep.dev/c/p/default`) on every scan, so the collector needs outbound access to semgrep.dev. `ruleset` can instead name another registry ruleset, a `github://owner/repo/path@commit` URI, an https URL or a `file://` path inside the image. Set it to an empty string to turn `auto` off.
 
-Rules maintained by Semgrep are licensed for internal use only and may not be redistributed, so the image ships the engine and no rules. To make scans reproducible, keep an exact copy of your ruleset in a private repository, pin it by commit, and set `ruleset_sha256`. A registry name is fetched fresh on every scan, so an old scan can't be repeated once the ruleset changes.
+Rules maintained by Semgrep are licensed for internal use only and may not be redistributed, so the image ships the engine and no rules. A registry ruleset changes over time, so an old scan can't be repeated exactly, although its sha256 is recorded. For reproducible evidence, keep an exact copy of the ruleset in a private repository, pin it by commit, and set `ruleset_sha256`:
+
+```yaml
+    with:
+      ruleset: github://your-org/security-rules/semgrep/p-default-2026-12-08.yaml@<commit>
+      ruleset_sha256: <sha256 of that file>
+```
 
 **Coverage** is judged against the repo's own tracked files (`git ls-files`), not against Semgrep's file list:
 - Each file's language comes from its extension, shebang or name.

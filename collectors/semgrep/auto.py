@@ -438,9 +438,11 @@ def collect(payload):
 
 
 def main():
-    ruleset = var("ruleset").strip()
+    # Semgrep's curated registry set unless config says otherwise. It's fetched
+    # per scan, never shipped: Semgrep's rules may not be redistributed.
+    ruleset = var("ruleset", "p/default").strip()
     if not ruleset:
-        log("no ruleset configured, so nothing to scan; set the `ruleset` input to enable it")
+        log("ruleset is set to empty, so auto is off")
         return 0
 
     started = now()
