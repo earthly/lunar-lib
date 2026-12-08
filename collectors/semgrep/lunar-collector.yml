@@ -1,23 +1,37 @@
 version: 0
 
 name: semgrep
-description: Detects Semgrep security scans via GitHub App or CLI integration
+description: Runs Semgrep CE on each commit, or detects Semgrep scans from the GitHub App or CLI
 author: support@earthly.dev
 
-default_image: earthly/lunar-lib:base-main
+default_image: earthly/lunar-lib:semgrep-main
 default_image_ci_collectors: native
 
 landing_page:
   display_name: "Semgrep Collector"
   long_description: |
-    Detects Semgrep security scanning via GitHub App or CLI integration.
-    Automatically categorizes results (SAST for code analysis, SCA for
-    Supply Chain) and writes to normalized Component JSON paths.
+    Runs Semgrep CE on each commit with a ruleset you pin, and records what it
+    scanned, what it couldn't and its findings. Also detects Semgrep scans run
+    by the GitHub App or in CI. Writes normalized SAST data.
   category: "security"
   icon: "assets/semgrep.svg"
   status: "stable"
 
 collectors:
+  - name: auto
+    description: |
+      Runs Semgrep CE on the checked-out commit with the configured ruleset and
+      records the attempt in .sast.scan: scanner and ruleset versions, coverage
+      against the repo's own file inventory (gaps, exclusions, suppressions) and
+      findings. A failed attempt writes status failed instead of nothing, so a
+      rerun never leaves an older result in place. Until `ruleset` is set, its
+      run fails with a message saying so, and it scans and writes nothing.
+    mainBash: auto.sh
+    size: large
+    hook:
+      type: code
+    keywords: ["semgrep", "semgrep ce", "sast", "static analysis", "code scanning", "coverage"]
+
   - name: github-app
     description: |
       Detects Semgrep GitHub App scans on pull requests by querying GitHub
@@ -52,6 +66,25 @@ collectors:
     keywords: ["semgrep cli", "ci integration", "sast", "code scanning"]
 
 inputs:
+  ruleset:
+    # e.g. github://acme/security-rules/semgrep/rules.yaml@<commit> (a ruleset you own or license), or p/default where Semgrep's license permits (internal use)
+    description: Ruleset for `auto`, as `github://owner/repo/path@commit` (read with the plugin's GitHub auth), an https URL, a `file://` path in the image, or a Semgrep Registry name (fetched on every scan). Empty, the default, fails `auto`'s run with a message to set it; nothing is scanned or written.
+    default: ""
+  ruleset_sha256:
+    description: Expected sha256 of the fetched ruleset. A mismatch fails the attempt.
+    default: ""
+  languages:
+    description: Comma-separated languages whose files `auto` must fully scan for coverage to count as complete.
+    default: "typescript,javascript,python,go,java,kotlin,ruby,php,csharp,rust,scala,swift,c,cpp,bash,hcl,dockerfile"
+  exclude:
+    description: Comma-separated gitignore-style patterns `auto` leaves out of scope (e.g. `tests,**/testdata`). Recorded with each scan.
+    default: ""
+  accepted_gaps:
+    description: "Coverage gaps `auto` reports as accepted exceptions, one `pattern: reason` per line."
+    default: ""
+  time_budget_sec:
+    description: Seconds `auto` lets Semgrep run before it records the attempt as failed.
+    default: "1200"
   github_app:
     description: GitHub App to mint API tokens from, by its name in `lunar github-app add` (e.g. `lunar-lib`). Unset, the plugin uses the GH_TOKEN secret without calling the Hub; set, the secret is the fallback when the App can't mint a token.
   github_app_only:
@@ -60,31 +93,107 @@ inputs:
 
 secrets:
   GH_TOKEN:
-    description: GitHub token for API access (required for github-app collector)
+    description: GitHub token for API access (required for github-app collector, and for `auto` reading a github:// ruleset without a GitHub App)
 
 example_component_json: |
   {
     "sast": {
-      "running_in_prs": true,
       "source": {
         "tool": "semgrep",
-        "version": "1.50.0",
-        "integration": "github_app"
+        "version": "1.188.0",
+        "integration": "code"
       },
-      "native": {
-        "semgrep": {
-          "github_app": {
-            "id": 12345,
-            "name": "Semgrep",
-            "status": "completed",
-            "conclusion": "success"
-          },
-          "cicd": {
-            "cmds": [
-              {"cmd": "semgrep scan --config auto", "version": "1.50.0"}
-            ]
-          }
+      "findings": {
+        "critical": 0,
+        "high": 1,
+        "medium": 1,
+        "low": 0,
+        "total": 2
+      },
+      "summary": {
+        "has_critical": false,
+        "has_high": true,
+        "has_medium": true,
+        "has_low": false
+      },
+      "issues": [
+        {
+          "severity": "high",
+          "rule": "test.python.subprocess-shell-true",
+          "file": "src/util.py",
+          "line": 4,
+          "message": "subprocess call with shell=True"
+        },
+        {
+          "severity": "medium",
+          "rule": "test.typescript.eval",
+          "file": "src/app.ts",
+          "line": 2,
+          "message": "eval of a dynamic value"
         }
+      ],
+      "scan": {
+        "git_sha": "c42040ab4c979d0b9e6b25aef49cbac1b5488ea3",
+        "started_at": "2026-12-08T19:48:27Z",
+        "scanner": {
+          "name": "semgrep",
+          "version": "1.188.0"
+        },
+        "ruleset": {
+          "source": "github://acme/security-rules/semgrep/rules.yaml@0123456789abcdef0123456789abcdef01234567",
+          "sha256": "8ccafa990c3e169b549e3598e28251981d80295ef5e6379f5c3c553361653d41",
+          "rules": 4,
+          "rules_by_language": {
+            "bash": 2,
+            "python": 1,
+            "typescript": 1
+          }
+        },
+        "status": "completed",
+        "error": "",
+        "coverage": {
+          "status": "incomplete",
+          "inventory": {
+            "files": 6,
+            "in_scope": 4,
+            "excluded": 1,
+            "other": 1,
+            "by_language": {
+              "bash": 1,
+              "python": 2,
+              "typescript": 1
+            }
+          },
+          "analyzed": 2,
+          "gaps": [
+            {
+              "file": "hidden/job.py",
+              "language": "python",
+              "reason": "ignored_by_repo"
+            },
+            {
+              "file": "scripts/notify.sh",
+              "language": "bash",
+              "reason": "partial_parse",
+              "line": 3
+            }
+          ],
+          "excluded": [
+            {
+              "pattern": "tests",
+              "files": [
+                "tests/test_util.py"
+              ]
+            }
+          ],
+          "repo_ignore": {
+            "file": ".semgrepignore",
+            "sha256": "429252f127ffa72a3a51124ec22561d9ed0133a3196a6292a3a67a75324b4874"
+          },
+          "suppressed": []
+        },
+        "finished_at": "2026-12-08T19:48:30Z",
+        "duration_ms": 2629
       }
     }
   }

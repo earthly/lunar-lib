@@ -1,0 +1,22 @@
+# Test-only rules, written for this suite (not copied from the Semgrep Registry).
+rules:
+  - id: test.python.subprocess-shell-true
+    languages: [python]
+    severity: ERROR
+    message: subprocess call with shell=True
+    pattern: subprocess.call(..., shell=True)
+  - id: test.typescript.eval
+    languages: [typescript]
+    severity: WARNING
+    message: eval of a dynamic value
+    pattern: eval($X)
+  - id: test.bash.ifs-assignment
+    languages: [bash]
+    severity: WARNING
+    message: IFS is reassigned
+    pattern: IFS=$X
+  - id: test.bash.download-piped-to-shell
+    languages: [bash]
+    severity: ERROR
+    message: a downloaded script is piped into a shell
+    pattern: wget ... | ... sh ...

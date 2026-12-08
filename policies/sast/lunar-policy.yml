@@ -9,8 +9,8 @@ default_image: earthly/lunar-lib:base-main
 landing_page:
   display_name: "SAST Guardrails"
   long_description: |
-    Enforces Static Application Security Testing standards. Ensures SAST scanners
-    run and validates finding thresholds for code security.
+    Enforces Static Application Security Testing standards. Checks that each
+    commit has a complete scan on record and validates finding thresholds.
   category: "security-and-compliance"
   icon: "assets/sast.svg"
   status: "stable"
@@ -30,9 +30,23 @@ policies:
   - name: executed
     description: |
       Verifies that SAST scanning was executed on the component.
-      Fails if no scanner has written to .sast.
+      Fails if no scanner has written to .sast, or if the latest scan attempt failed.
     mainPython: executed.py
     keywords: ["sast", "security", "scanning", "compliance", "code"]
+
+  - name: scan-coverage
+    description: |
+      Fails unless the latest SAST scan of this commit completed and covered
+      every in-scope file. Reads .sast.scan, which the semgrep collector's auto writes.
+    mainPython: scan_coverage.py
+    keywords: ["sast", "coverage", "scan evidence", "compliance", "code"]
+
+  - name: scan-findings
+    description: |
+      Fails on findings at or above min_severity in the files the latest scan
+      analyzed, or when that scan failed. Pair with scan-coverage.
+    mainPython: scan_findings.py
+    keywords: ["sast", "findings", "severity", "security", "code"]
 
   - name: max-severity
     description: |
@@ -53,3 +67,6 @@ inputs:
     default: "high"
   max_total_threshold:
     description: "Maximum total findings allowed (must be configured)"
+  require_scan:
+    description: "Fail scan-coverage and scan-findings when a commit has no scan record, instead of skipping (true/false)"
+    default: "false"
