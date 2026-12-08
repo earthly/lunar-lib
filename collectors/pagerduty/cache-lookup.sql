@@ -5,17 +5,24 @@
 -- helpers.sh decides from `passed` and `age_seconds` whether to reuse it.
 SET LOCAL statement_timeout = '10s';
 
-WITH commits AS (  -- recent commits whose policy checks have all finished
-  SELECT git_sha,
-         bool_and(status = 'pass') AS passed,
-         CASE WHEN bool_or(pr IS NULL) THEN NULL ELSE max(pr) END AS pr
+WITH candidates AS (  -- commits on the default branch (:with_main) or in PR :pr
+  SELECT git_sha, bool_or(pr IS NULL) AS on_default_branch, max(committed_at) AS committed_at
   FROM checks
   WHERE component_id = :'component'
     AND starts_with(policy_id, :'policy' || '.')
     AND ((pr IS NULL AND :'with_main'::boolean) OR pr = NULLIF(:'pr', '')::bigint)
   GROUP BY git_sha
-  HAVING bool_and(status IN ('pass', 'fail') AND staleness IS NULL)
-  ORDER BY max(committed_at) DESC
+),
+commits AS (  -- the recent ones judged, and finished, in every context: a commit's runs are shared by all of them
+  SELECT c.git_sha,
+         bool_and(k.status = 'pass') AS passed,
+         CASE WHEN c.on_default_branch THEN NULL ELSE NULLIF(:'pr', '')::bigint END AS pr
+  FROM candidates c
+  JOIN checks k ON k.component_id = :'component' AND k.git_sha = c.git_sha
+               AND starts_with(k.policy_id, :'policy' || '.')
+  GROUP BY c.git_sha, c.on_default_branch, c.committed_at
+  HAVING bool_and(k.status IN ('pass', 'fail') AND k.staleness IS NULL)
+  ORDER BY c.committed_at DESC
   LIMIT 20
 ),
 runs AS (  -- this collector's runs on those commits; each `lunar collect` call is a row

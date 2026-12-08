@@ -128,6 +128,20 @@ seed "SELECT add_checks('$C','J',7,'3 hours','$P4'); SELECT add_run('$C','J',7,'
 check "a PR reuses its own earlier commit" "$(lookup 7 false P1)" "J pr=7 passed=true $ALL"
 check "the default branch never reuses a PR's read" "$(lookup '' true P1)" "none"
 
+# A commit can be on the default branch and in a PR, or in several PRs. Its runs
+# are one set whichever context ran them, so it passes only if every context
+# that judged it passed. The marker names the default branch or this PR.
+seed "SELECT add_checks('$C','S',NULL,'2 hours','$P4'); SELECT add_checks('$C','S',8,'2 hours','{pass,fail,fail,fail}');
+      SELECT add_run('$C','S',8,'pagerduty.oncall','2 hours', healthy('P1'));"
+check "a default-branch commit that failed as another PR's head doesn't pass" "$(lookup 7 true P1)" "S pr=null passed=false $ALL"
+seed "SELECT add_checks('$C','S',7,'2 hours','$P4'); SELECT add_checks('$C','S',8,'2 hours','{pass,fail,fail,fail}');
+      SELECT add_run('$C','S',8,'pagerduty.oncall','2 hours', healthy('P1'));"
+check "a commit this PR shares with another PR passes only if it passed there too" "$(lookup 7 false P1)" "S pr=7 passed=false $ALL"
+seed "SELECT add_checks('$C','S',NULL,'2 hours','$P4'); SELECT add_checks('$C','S',7,'2 hours','$P4');
+      SELECT add_run('$C','S',7,'pagerduty.oncall','2 hours', healthy('P1'));"
+check "a commit on the default branch and in this PR is marked as the default branch's" "$(lookup 7 true P1)" "S pr=null passed=true $ALL"
+check "leaving out the default branch, the same commit is marked as this PR's" "$(lookup 7 false P1)" "S pr=7 passed=true $ALL"
+
 echo
 if [ "$FAILS" -eq 0 ]; then
   echo "All cache-lookup.sql tests passed."
