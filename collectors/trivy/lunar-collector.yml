@@ -142,7 +142,7 @@ collectors:
     runs_on: [default-branch]
     hook:
       type: cron
-      schedule: "0 3 * * *"  # Human-readable: daily at 03:00 UTC (>= 10-min collector floor)
+      schedule: "45 3,12 * * *"  # TEMP (ENG-2652 Cronos shadow test): 03:45 and 12:45 UTC. Not for merge.
       clone-code: false      # reads component JSON + pulls the image; no repo clone needed
     keywords: ["trivy", "container scan", "image scan", "cron rescan", "cve", "vulnerability"]
 
