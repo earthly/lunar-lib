@@ -9,9 +9,10 @@ image:
     ARG SEMGREP_VERSION=1.188.0
     # semgrep 1.188.0 pins mcp 1.29.0, a fixable High (CVE-2026-115563), and its CLI
     # imports mcp at startup, so lift mcp to the fixed 1.x instead of removing it.
+    # The version check runs as root; its ~/.semgrep would be unreadable to the pod's uid.
     RUN pip install --no-cache-dir --break-system-packages "semgrep==${SEMGREP_VERSION}" && \
         pip install --no-cache-dir --break-system-packages 'mcp>=1.30.0,<2' && \
-        semgrep --version
+        semgrep --version && rm -rf "${HOME:?}/.semgrep"
     ARG VERSION=main
     SAVE IMAGE --push earthly/lunar-lib:semgrep-$VERSION
 

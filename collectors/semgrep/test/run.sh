@@ -203,6 +203,13 @@ check clean '(.scan.ruleset.sha256 | test("^[0-9a-f]{64}$")) and .scan.ruleset.r
 check clean '.scan.scanner.name == "semgrep" and (.scan.scanner.version | length) > 0' "records the scanner version"
 check clean '.scan.limits.jobs >= 1 and .scan.limits.jobs <= 4 and .scan.limits.time_budget_sec == 1200' "records the worker cap and time budget"
 
+# Semgrep opens ~/.semgrep/settings.yml on every start and exits 2 when it can't, as
+# when a non-root pod meets the root-owned one an image build left. A directory in
+# its place reproduces that even as root.
+mkdir -p "$WORK/badhome/.semgrep/settings.yml"
+run_case unreadable-settings "$WORK/clean" LUNAR_VAR_RULESET="$RULES" HOME="$WORK/badhome"
+check unreadable-settings '.scan.status == "completed" and .scan.scanner.version != "unknown"' "completes when ~/.semgrep/settings.yml can't be opened"
+
 echo "== partial: repo ignore hides an in-scope directory, a bash file partially parses"
 run_case mixed "$WORK/mixed" LUNAR_VAR_RULESET="$RULES" LUNAR_VAR_EXCLUDE="tests"
 check_rc0 mixed
