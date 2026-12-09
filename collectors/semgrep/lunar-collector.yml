@@ -4,7 +4,7 @@ name: semgrep
 description: Runs Semgrep CE on each commit, or detects Semgrep scans from the GitHub App or CLI
 author: support@earthly.dev
 
-default_image: earthly/lunar-lib:semgrep-main
+default_image: earthly/lunar-lib:semgrep-v1.29.1
 default_image_ci_collectors: native
 
 landing_page:
