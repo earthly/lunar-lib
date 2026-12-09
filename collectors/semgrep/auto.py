@@ -141,6 +141,19 @@ def run(cmd, **kw):
     return subprocess.run(cmd, capture_output=True, text=True, **kw)
 
 
+def semgrep_env():
+    """Semgrep opens ~/.semgrep/settings.yml and its log on every start and exits 2
+    when it can't, e.g. when the pod's uid doesn't own them. Give it its own."""
+    state = tempfile.mkdtemp(prefix="semgrep-state-")
+    env = dict(os.environ)
+    env.update({
+        "SEMGREP_SETTINGS_FILE": os.path.join(state, "settings.yml"),
+        "SEMGREP_LOG_FILE": os.path.join(state, "semgrep.log"),
+        "SEMGREP_VERSION_CACHE_PATH": os.path.join(state, "version"),
+    })
+    return env
+
+
 # ---------------------------------------------------------------- ruleset
 
 
@@ -363,7 +376,7 @@ def resource_limits():
     return jobs, max_memory_mb
 
 
-def run_semgrep(rules_path, excludes, budget, out_path, jobs, max_memory_mb):
+def run_semgrep(rules_path, excludes, budget, out_path, jobs, max_memory_mb, env=None):
     cmd = [
         "semgrep", "scan", "--config", rules_path, "--json-output", out_path,
         "--verbose", "--metrics=off", "--disable-version-check", "--disable-nosem",
@@ -376,7 +389,7 @@ def run_semgrep(rules_path, excludes, budget, out_path, jobs, max_memory_mb):
     cmd.append(".")
     with tempfile.TemporaryFile(mode="w+") as errlog:
         try:
-            proc = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=errlog, timeout=budget)
+            proc = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=errlog, timeout=budget, env=env)
         except subprocess.TimeoutExpired as e:
             raise ScanFailed(f"time budget of {budget} s exceeded") from e
         if proc.returncode != 0:
@@ -560,7 +573,8 @@ def main():
     started = now()
     t0 = time.monotonic()
     sha = os.environ.get("LUNAR_COMPONENT_GIT_SHA") or run(["git", "rev-parse", "HEAD"]).stdout.strip()
-    version = run(["semgrep", "--version"]).stdout.strip() or "unknown"
+    senv = semgrep_env()
+    version = run(["semgrep", "--version"], env=senv).stdout.strip() or "unknown"
     source = {"tool": "semgrep", "version": version, "integration": "code"}
     scan = {
         "git_sha": sha,
@@ -613,7 +627,7 @@ def main():
             subset_path = os.path.join(workdir, f"rules-{kind}.json")
             write_rules(subset_path, subset)
             reports[kind] = run_semgrep(subset_path, excludes, remaining,
-                                        os.path.join(workdir, f"out-{kind}.json"), jobs, max_memory_mb)
+                                        os.path.join(workdir, f"out-{kind}.json"), jobs, max_memory_mb, senv)
         if not any(r.get("paths", {}).get("scanned") for r in reports.values()):
             raise ScanFailed("semgrep scanned 0 files")
         report = reports["lang"]
