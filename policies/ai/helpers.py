@@ -46,7 +46,7 @@ def ai_collector_ran(c):
 def no_agent_docs(c):
     """Why there is no agent docs data although the ai collector's instruction-files reported.
 
-    An ai collector whose source tool is "find" (v1.27.0) has no agent-docs sub-collector.
+    Data whose source tool is "find" comes from an ai collector that predates agent-docs.
     """
     if c.get_node(".ai.instructions").get_value_or_default(".source.tool", None) == "find":
         return "The ai collector's data has no agent docs — upgrade the ai collector, with agent-docs in its include:"

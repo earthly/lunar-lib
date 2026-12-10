@@ -67,21 +67,14 @@ policies:
 
   - name: instruction-chain-length
     description: |
-      Caps what a coding agent loads from instruction files in a session in one directory,
-      for each directory, and names the tool, the directory and the files. Three tools are
-      modelled, from the component root down. Codex reads the AGENTS.md of each directory,
-      without @imports, a symlinked one again. Claude Code (default mode) reads the CLAUDE.md,
-      .claude/CLAUDE.md and CLAUDE.local.md files at or above the directory it starts in, or
-      the AGENTS.md files there when there are none, with their @imports (the check treats an
-      empty or dangling Claude file as absent, which counts more); working below that
-      directory it adds each directory's Claude files, and its AGENTS.md when the session
-      found no Claude files and the directory has none of its own. Claude Code with
-      instructionFiles claude-md-and-agents-md reads both kinds. Claude Code counts each file
-      once. Not modelled: AGENTS.override.md (the collector doesn't record it), @imports in a
-      standalone CLAUDE.md, .claude/rules/**/*.md (which Claude Code loads without dropping
-      AGENTS.md), other tools such as Gemini CLI, and files above the component (such as an
-      AGENTS.md between a monorepo's root and the component).
-      Skips when max_chain_bytes is 0.
+      Caps what a coding agent loads from instruction files in one session, for each
+      directory in the component: the instruction files from the component root down to
+      that directory, with @imports where the tool reads them. Models Codex, Claude Code,
+      and Claude Code with instructionFiles claude-md-and-agents-md, and names the largest
+      load over max_chain_bytes with its tool, directory and files. Not modelled:
+      AGENTS.override.md, @imports in a standalone CLAUDE.md, .claude/rules/, other tools,
+      and files above the component (see the README). Skips when
+      max_chain_bytes is 0.
     mainPython: instruction_chain_length.py
     keywords: ["agents.md length", "context window", "token budget", "imports"]
 
