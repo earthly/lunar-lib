@@ -57,7 +57,7 @@ jobs:
     runs-on: ubuntu-latest
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      LUNAR_HUB_HOST: ${{ vars.LUNAR_HUB_HOST }}
+      LUNAR_HUB_HOST: ${{ vars.LUNAR_INTERNAL_HUB_HOST }}
       LUNAR_HUB_GRPC_PORT: "443"
       LUNAR_HUB_HTTP_PORT: "443"
       LUNAR_HUB_TOKEN: ${{ secrets.LUNAR_INTERNAL_HUB_TOKEN }}
@@ -154,9 +154,9 @@ jobs:
   # here stands in for the tracing we can't do yet — it is not how this is
   # meant to work.
   #
-  # Needs the LUNAR_HUB_HOST repo *variable* (the host isn't hardcoded in this
-  # public file) and the LUNAR_INTERNAL_HUB_TOKEN secret. Missing either one
-  # fails the job: skipping it silently is how lunar-lib shipped unscanned.
+  # Needs the LUNAR_INTERNAL_HUB_HOST repo *variable* (the host isn't hardcoded
+  # in this public file) and the LUNAR_INTERNAL_HUB_TOKEN secret. Missing either
+  # one fails the job: skipping it silently is how lunar-lib shipped unscanned.
   record-pushed-images:
     name: record pushed images for CVE scan
     needs: [build-and-push]
@@ -165,7 +165,7 @@ jobs:
     if: ${{ !cancelled() && needs.build-and-push.result == 'success' }}
     runs-on: ubuntu-latest
     env:
-      LUNAR_HUB_HOST: ${{ vars.LUNAR_HUB_HOST }}
+      LUNAR_HUB_HOST: ${{ vars.LUNAR_INTERNAL_HUB_HOST }}
       LUNAR_HUB_GRPC_PORT: "443"
       LUNAR_HUB_HTTP_PORT: "443"
       LUNAR_HUB_TOKEN: ${{ secrets.LUNAR_INTERNAL_HUB_TOKEN }}
@@ -192,7 +192,7 @@ jobs:
       - name: Record pushed images for CVE scanning
         run: |-
           if [ -z "$LUNAR_HUB_HOST" ] || [ -z "$LUNAR_HUB_TOKEN" ]; then
-            echo "::error::the LUNAR_HUB_HOST repo variable or the LUNAR_INTERNAL_HUB_TOKEN secret is not set — the Hub's container scan for this commit would be missing" >&2
+            echo "::error::the LUNAR_INTERNAL_HUB_HOST repo variable or the LUNAR_INTERNAL_HUB_TOKEN secret is not set — the Hub's container scan for this commit would be missing" >&2
             exit 1
           fi
           tag="$TAG"

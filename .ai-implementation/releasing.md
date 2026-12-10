@@ -271,7 +271,7 @@ On `main` branch only, CI also pushes images tagged with the short git SHA (firs
 | `EARTHLY_TOKEN` | Earthly Cloud auth for builds |
 | `DOCKERHUB_USERNAME` | Docker Hub login |
 | `DOCKERHUB_TOKEN` | Docker Hub auth |
-| `LUNAR_INTERNAL_HUB_TOKEN` | Hub auth for the push record and the release gate (with the `LUNAR_HUB_HOST` repo *variable*) |
+| `LUNAR_INTERNAL_HUB_TOKEN` | Hub auth for the push record and the release gate (with the `LUNAR_INTERNAL_HUB_HOST` repo *variable*) |
 | `SLACK_BOT_TOKEN` | Slack bot token for posting to #team-eng (agent runtime env, not a GitHub secret) |
 
 The CI secrets (`EARTHLY_TOKEN`, Docker Hub) are configured in GitHub repo settings. `SLACK_BOT_TOKEN` is an agent runtime credential available in the agent's shell environment.
