@@ -4,7 +4,7 @@ Hypothesis generates small repo layouts of CLAUDE.md and CLAUDE.local.md files, 
 in any letter case, at a directory's root, in its .claude/ and in .claude/rules/, of every
 kind (standalone, an @AGENTS.md import, a symlink, empty, dangling), mixed with other
 collectors' entries. The Component JSON is built the way the claude collector writes it,
-in the current shape or the one without the marker (up to v1.27.0), at any point of
+in the current shape or as older collector data without the marker, at any point of
 collection. Claude Code reads every one of these files, so the check must fail exactly
 when there is one, and otherwise pass, fail or pend as the collection state requires.
 """
@@ -45,9 +45,9 @@ OTHERS = [
     {"path": "a/AGENTS.md", "dir": "a", "filename": "AGENTS.md", "lines": 3, "bytes": 30},
     {"path": "GEMINI.md", "dir": ".", "filename": "GEMINI.md", "lines": 3, "bytes": 30},
 ]
-# current: the current collector. no-marker: one up to v1.27.0, which writes no marker, the
-# main CLAUDE.md, and an entry for every file named exactly CLAUDE.md (no CLAUDE.local.md and
-# no other letter case).
+# current: the current collector. no-marker: a collector that predates claude-md, which writes
+# no marker, the main CLAUDE.md, and an entry for every file named exactly CLAUDE.md (no
+# CLAUDE.local.md and no other letter case).
 SHAPES = ["current", "no-marker"]
 
 
@@ -142,7 +142,7 @@ def status_and_text(main, data, finished=True):
 
 
 def old_collector_sees(path):
-    """Collectors up to v1.27.0 append only files named exactly CLAUDE.md."""
+    """A claude collector that predates claude-md appends only files named exactly CLAUDE.md."""
     return posixpath.basename(path) == "CLAUDE.md"
 
 

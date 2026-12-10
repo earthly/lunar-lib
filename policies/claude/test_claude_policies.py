@@ -207,7 +207,7 @@ class TestClaudeMdCollectionStates(unittest.TestCase):
         self.assertEqual(run(self.main, repo([]), finished=False)[0], CheckStatus.PASS)
 
     def test_collector_without_the_marker_reports_every_file_and_is_told_to_upgrade(self):
-        # Collectors up to v1.27.0 write no marker, but append every CLAUDE.md to all[].
+        # A claude collector that predates this check writes no marker, but appends every CLAUDE.md to all[].
         data = repo([claude("a/CLAUDE.md"), claude("b/CLAUDE.md"), claude(".claude/CLAUDE.md", symlink="../AGENTS.md")])
         del data["ai"]["native"]["claude"]["instruction_files"]
         status, messages = failures(self.main, data)

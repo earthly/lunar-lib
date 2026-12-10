@@ -55,7 +55,8 @@ def main(node=None):
     c = Check("claude-md", "Agent instructions should live in AGENTS.md, not CLAUDE.md", node=node)
     with c:
         if not c.get_node(CLAUDE_MARKER).exists():
-            # Collectors up to v1.27.0: every CLAUDE.md named exactly so, and no CLAUDE.local.md.
+            # No marker: a claude collector that predates this check (every CLAUDE.md named exactly so, no
+            # CLAUDE.local.md), or none reported.
             claude_files = claude_entries(c)
             main_file = c.get_node(CLAUDE_MAIN_FILE)
             if claude_files:
