@@ -12,7 +12,7 @@ This policy enforces Claude-specific standards: CI safety flags, structured outp
 |--------|----------|-------------|
 | `cli-safe-flags` | error | Claude CLI must not use `--dangerously-skip-permissions` or similar flags |
 | `cli-structured-output` | warning | Claude CLI in CI should use `--output-format json` |
-| `symlinked-aliases` | warning | CLAUDE.md must exist as a symlink to AGENTS.md |
+| `claude-md` | warning | No committed CLAUDE.md or CLAUDE.local.md anywhere in the component, `.claude/` included |
 
 ## Required Data
 
@@ -34,7 +34,7 @@ collectors:
 policies:
   - uses: github://earthly/lunar-lib/policies/claude@main
     enforcement: report-pr
-    include: [cli-safe-flags, cli-structured-output, symlinked-aliases]
+    include: [cli-safe-flags, cli-structured-output, claude-md]
 ```
 
 ## Examples

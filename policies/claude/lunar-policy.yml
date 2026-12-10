@@ -10,7 +10,7 @@ landing_page:
   display_name: "Claude Guardrails"
   long_description: |
     Enforces Claude-specific standards: CI safety flags, structured output,
-    and CLAUDE.md symlink compatibility alongside AGENTS.md.
+    and keeping CLAUDE.md out of the component so agent instructions live in AGENTS.md.
   category: "devex-build-and-ci"
   icon: "assets/claude.svg"
   status: "experimental"
@@ -18,7 +18,6 @@ landing_page:
     - slug: "claude"
       type: "collector"
       reason: "Provides Claude CI command data and CLAUDE.md instruction file detection"
-  related: []
 
 policies:
   - name: cli-safe-flags
@@ -37,13 +36,16 @@ policies:
     mainPython: cli_structured_output.py
     keywords: ["claude", "json output", "structured output", "ci automation"]
 
-  - name: symlinked-aliases
+  - name: claude-md
     description: |
-      Verifies that CLAUDE.md exists as a symlink to AGENTS.md. Claude Code does not
-      support the AGENTS.md filename natively, so a symlink is required for compatibility.
-      Reads from ai.native.claude.instruction_file to check symlink status.
-    mainPython: symlinked_aliases.py
-    keywords: ["claude.md", "symlink", "agents.md", "compatibility"]
+      Fails on every committed CLAUDE.md and CLAUDE.local.md in the component, in any
+      directory (.claude/ included) and any letter case, symlinks and @AGENTS.md imports
+      included: agent instructions belong in AGENTS.md, which every agent reads. The message
+      says where each file's instructions go and how to remove it without breaking links.
+      Fails, asking to enable or upgrade it, when the claude collector's instruction-file
+      sub-collector hasn't reported. Files outside the component aren't seen.
+    mainPython: claude_md.py
+    keywords: ["claude.md", "agents.md", "single source of truth", "instruction drift"]
 
 inputs:
   dangerous_flags:
@@ -53,15 +55,18 @@ inputs:
 example_component_json: |
   {
     "ai": {
+      "instructions": {
+        "root": { "exists": true, "filename": "AGENTS.md", "lines": 85, "bytes": 3200 },
+        "all": [
+          { "path": "AGENTS.md", "dir": ".", "filename": "AGENTS.md", "lines": 85, "bytes": 3200 }
+        ]
+      },
       "native": {
         "claude": {
-          "instruction_file": {
-            "exists": true,
-            "path": "CLAUDE.md",
-            "lines": 85,
-            "bytes": 3200,
-            "is_symlink": true,
-            "symlink_target": "AGENTS.md"
+          "instruction_files": {
+            "file_count": 0,
+            "local_file_count": 0,
+            "source": { "tool": "find", "integration": "code" }
           },
           "cicd": {
             "cmds": [
