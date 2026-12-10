@@ -114,11 +114,11 @@ policies:
 
 ### Upgrading
 
-Upgrading from v1.27.0 changes these results.
+Upgrading from an earlier release changes these results.
 
 **Changed defaults.** Two inputs of `instruction-file-length` have new defaults:
 
-| Input | v1.27.0 | Now | Why |
+| Input | Before | Now | Why |
 |-------|---------|-----|-----|
 | `max_bytes` | 32768 | 16384 (16 KiB) | Devin injects only the first 16 KiB of each AGENTS.md |
 | `max_total_bytes` | 32768 | 0 (off) | No agent loads every AGENTS.md in a repo at once; `instruction-chain-length` measures what one session loads |
@@ -139,14 +139,14 @@ Each of them also fails where the `ai` collector doesn't report, as `instruction
 
 `max_doc_bytes` defaults to 16 KiB because a doc pulled in with `@` loads whole into the chain: a 16 KiB doc plus a 16 KiB AGENTS.md fits the 32 KiB chain budget.
 
-With the v1.27.0 `ai` collector, which records no `@` imports, links or hidden Unicode:
+With an `ai` collector that predates these checks, which records no `@` imports, links or hidden Unicode:
 
 - On a component with an AGENTS.md, `instruction-chain-length`, `references-resolve` and `no-hidden-unicode` skip and ask for a collector upgrade.
 - On a component with only CLAUDE.md files, `instruction-chain-length` measures each by its own size and can fail. `references-resolve` and `no-hidden-unicode` skip with "No instruction files or agent docs to check".
 
-`agent-docs-length` and `agent-docs-linked` need the `ai` collector's `agent-docs` sub-collector, which v1.27.0 doesn't have, and which v1.27.0's documented `include: [instruction-files, plans-dir, ai-authorship]` leaves out. Without it they skip as if there were no agent docs directory, and the skip message names the sub-collector. Add `agent-docs` to the collector's `include:`.
+`agent-docs-length` and `agent-docs-linked` need the `ai` collector's `agent-docs` sub-collector, which earlier releases don't have, and which the `include: [instruction-files, plans-dir, ai-authorship]` the README used to suggest leaves out. Without it they skip as if there were no agent docs directory, and the skip message names the sub-collector. Add `agent-docs` to the collector's `include:`.
 
-To keep the v1.27.0 limits, and turn off the new size checks, set these in the policy's `with:`. `agent-docs-length` skips when `max_doc_bytes` and `max_doc_lines` are both 0, and `max_doc_lines` is 0 by default. `agent-docs-linked`, `references-resolve` and `no-hidden-unicode` have no limit to set: use `exclude:` for them.
+To keep the earlier limits, and turn off the new size checks, set these in the policy's `with:`. `agent-docs-length` skips when `max_doc_bytes` and `max_doc_lines` are both 0, and `max_doc_lines` is 0 by default. `agent-docs-linked`, `references-resolve` and `no-hidden-unicode` have no limit to set: use `exclude:` for them.
 
 ```yaml
 with:
@@ -156,22 +156,22 @@ with:
   max_doc_bytes: "0"
 ```
 
-**Results that differ with the same limits.** With the current `ai` collector some results change even with the v1.27.0 limits, for example:
+**Results that differ with the same limits.** With the current `ai` collector some results change even with the earlier limits, for example:
 
-- `instruction-file-length` measures a symlinked AGENTS.md whose target isn't one of the listed files, since the collector records where each symlink resolves. v1.27.0 skipped symlinked files, except that when every file was a symlink it measured the root file through its link.
-- With the `claude` collector at this release, `instruction-file-length` also measures the committed CLAUDE.local.md files and the Claude files named in any letter case that it appends to `.ai.instructions.all[]`, and `instruction-file-exists` counts them, except a CLAUDE.local.md in any letter case: a component whose only instruction file is a `claude.md`, which failed at v1.27.0, now passes.
-- `total_bytes`, which `max_total_bytes` caps, counts each distinct file once, at the file it resolves to, where v1.27.0 summed the AGENTS.md files that aren't symlinks.
-- `instruction-file-sections` reads only CommonMark ATX headings outside code blocks, HTML comments and HTML blocks. A `#` line in a fenced block or a comment no longer counts as a section, nor does `##` followed by a vertical tab or form feed, which v1.27.0's `grep -E '^#{1,6}\s+'` accepted, nor a heading on the line right after an HTML block line such as `<div>x</div>`, nor one after an unclosed fence or `<!--`. A heading indented one to three spaces, in a block quote or in a list item (`- ## Build Commands`) now counts, and so does a first heading after a byte order mark.
-- An AGENTS.md symlinked outside the repository is recorded with 0 lines, 0 bytes and no sections. v1.27.0 read through the link when its target existed where the collector ran; in Lunar's checkout such a link usually dangles, and v1.27.0 recorded 0 lines then too. As the root file it fails `instruction-file-length` (through `min_lines`) and `instruction-file-sections`. To keep the old result, replace the link with a copy of its target, or set `min_lines: "0"` and exclude `instruction-file-sections`. This describes runs in Lunar: under `lunar collector dev` and Lunar's local agent hooks (`.lunar/hooks.yml`), only the component is mounted, so links above it read as `outside-repo` there too.
+- `instruction-file-length` measures a symlinked AGENTS.md whose target isn't one of the listed files, since the collector records where each symlink resolves. Earlier releases' per-file caps skipped symlinked files, except that when every file was a symlink they measured the root file through its link.
+- With the `claude` collector at this release, `instruction-file-length` also measures the committed CLAUDE.local.md files and the Claude files named in any letter case that it appends to `.ai.instructions.all[]`, and `instruction-file-exists` counts them, except a CLAUDE.local.md in any letter case: a component whose only instruction file is a `claude.md`, which failed in earlier releases, now passes.
+- `total_bytes`, which `max_total_bytes` caps, counts each distinct file once, at the file it resolves to, where earlier releases summed the AGENTS.md files that aren't symlinks.
+- `instruction-file-sections` reads only CommonMark ATX headings outside code blocks, HTML comments and HTML blocks. A `#` line in a fenced block or a comment no longer counts as a section, nor does `##` followed by a vertical tab or form feed, which earlier releases' `grep -E '^#{1,6}\s+'` accepted, nor a heading on the line right after an HTML block line such as `<div>x</div>`, nor one after an unclosed fence or `<!--`. A heading indented one to three spaces, in a block quote or in a list item (`- ## Build Commands`) now counts, and so does a first heading after a byte order mark.
+- An AGENTS.md symlinked outside the repository is recorded with 0 lines, 0 bytes and no sections. Earlier releases read through the link when its target existed where the collector ran; in Lunar's checkout such a link usually dangles, and they recorded 0 lines then too. As the root file it fails `instruction-file-length` (through `min_lines`) and `instruction-file-sections`. To keep the old result, replace the link with a copy of its target, or set `min_lines: "0"` and exclude `instruction-file-sections`. This describes runs in Lunar: under `lunar collector dev` and Lunar's local agent hooks (`.lunar/hooks.yml`), only the component is mounted, so links above it read as `outside-repo` there too.
 
-Upgrading only the `ai` collector changes three of these results under the v1.27.0 policy too, since they come from the collector's data: `total_bytes`, an AGENTS.md symlinked outside the repository recorded with 0 lines, and the `instruction-file-sections` heading changes. Measuring symlinked files doesn't reach v1.27.0's `instruction-file-length`, which skips them. Upgrade the collector and the policy together.
+Upgrading only the `ai` collector changes three of these results under an earlier release of the policy too, since they come from the collector's data: `total_bytes`, an AGENTS.md symlinked outside the repository recorded with 0 lines, and the `instruction-file-sections` heading changes. Measuring symlinked files is a policy change, so it needs the new policy too. Upgrade the collector and the policy together.
 
 **Changed messages.** "Combined instruction files" is now "Combined AGENTS.md files", and the `instruction-file-exists`, `instruction-file-length` and `canonical-naming` texts are new. Update anything that matches on the old texts.
 
 **Stricter inputs.**
 
-- `min_lines`, `max_lines`, `max_bytes` and `max_total_bytes` take a whole number in ASCII digits only, with no sign or separators. At v1.27.0 `"-1"` turned off any of the four and `"+300"` meant 300; both now stop the check with an error. Use `"0"` to turn a cap off. Byte inputs now also take a unit, such as `"16KiB"`.
-- `canonical_filename` must be a bare file name. An empty value, `.`, `..`, a path with `/` or `\` such as `docs/AGENTS.md`, or `CLAUDE.md` or `CLAUDE.local.md` (in any letter case) now stops `canonical-naming` with a misconfiguration error, where v1.27.0 compared the root file's name with it. Whitespace around the value is now trimmed, so `" AGENTS.md "`, which failed at v1.27.0, now passes.
+- `min_lines`, `max_lines`, `max_bytes` and `max_total_bytes` take a whole number in ASCII digits only, with no sign or separators. In earlier releases `"-1"` turned off any of these caps and `"+300"` meant 300; both now stop the check with an error. Use `"0"` to turn a cap off. Byte inputs now also take a unit, such as `"16KiB"`.
+- `canonical_filename` must be a bare file name. An empty value, `.`, `..`, a path with `/` or `\` such as `docs/AGENTS.md`, or `CLAUDE.md` or `CLAUDE.local.md` (in any letter case) now stops `canonical-naming` with a misconfiguration error, where earlier releases compared the root file's name with it. Whitespace around the value is now trimmed, so `" AGENTS.md "`, which failed in earlier releases, now passes.
 
 ## Examples
 
