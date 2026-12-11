@@ -2,11 +2,11 @@ VERSION 0.8
 
 test:
     FROM python:3.12-alpine
-    # container-rescan.sh is bash and shells out to jq. The tests stub `lunar`
-    # and `trivy` on PATH and drive the real script as a subprocess.
+    # auto.sh and container-rescan.sh are bash and shell out to jq. The tests stub
+    # `lunar` and `trivy` on PATH and drive the real scripts as subprocesses.
     RUN apk add --no-cache bash jq
     WORKDIR /workspace
-    COPY container-rescan.sh .
+    COPY auto.sh container-rescan.sh .
     COPY --dir test .
     RUN cd test && python -m unittest discover -v
 

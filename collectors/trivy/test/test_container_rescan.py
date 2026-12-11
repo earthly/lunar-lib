@@ -433,6 +433,61 @@ class MultiImageTest(Base):
         self.assertEqual([i["image"] for i in scan["images"]], ["ghcr.io/acme/api:v1", "ghcr.io/acme/worker:v1"])
 
 
+class CvssTest(Base):
+    """Each finding carries the V3 and V4 CVSS base scores trivy reports per source,
+    the version read off the vector. V2 is ignored, and the key is omitted, never
+    written empty, when nothing is left."""
+
+    VULN = {
+        "Severity": "HIGH", "PkgName": "golang.org/x/net", "InstalledVersion": "v0.10.0",
+        "VulnerabilityID": "CVE-2023-39325", "Title": "rapid stream resets", "FixedVersion": "0.17.0",
+        "CVSS": {
+            "nvd": {"V2Vector": "AV:N/AC:L/Au:N/C:N/I:N/A:P", "V2Score": 5,
+                    "V3Vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H", "V3Score": 7.5},
+            "ghsa": {"V3Vector": "CVSS:3.0/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H", "V3Score": 7.5,
+                     "V40Vector": "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:N/VI:N/VA:H/SC:N/SI:N/SA:N",
+                     "V40Score": 8.7},
+            "redhat": {"V3Score": 5.9},
+            "bitnami": {"V2Vector": "AV:N/AC:L/Au:N/C:N/I:N/A:C", "V2Score": 7.8},
+        },
+    }
+
+    def findings(self, vulns=None):
+        if vulns is not None:
+            results = json.loads(self.TRIVY_RESULTS)
+            results["Results"][0]["Vulnerabilities"] = vulns
+            self.fixture("trivy-results.json", json.dumps(results))
+        result, log = self.run_script(dict(self.CRON_ENV))
+        self.assertEqual(result.returncode, 0, msg=result.stderr)
+        return self.collected(log, ".container_scan")["findings"]
+
+    def test_v3_and_v4_scores_are_copied_per_source(self):
+        [finding] = self.findings([self.VULN])
+        # A V3 score with no vector prefix to read the minor version from is "3".
+        self.assertEqual(finding["cvss"], [
+            {"id": "CVE-2023-39325", "source": "nvd", "version": "3.1", "score": 7.5},
+            {"id": "CVE-2023-39325", "source": "ghsa", "version": "3.0", "score": 7.5},
+            {"id": "CVE-2023-39325", "source": "ghsa", "version": "4.0", "score": 8.7},
+            {"id": "CVE-2023-39325", "source": "redhat", "version": "3", "score": 5.9}])
+        # Appended after the existing keys, which keep their order.
+        self.assertEqual(list(finding), [
+            "severity", "package", "version", "ecosystem", "cve", "title", "fix_version",
+            "fixable", "image", "cvss"])
+
+    def test_cvss_is_absent_when_trivy_reports_none(self):
+        # The stock vulnerability has no CVSS: the finding is unchanged.
+        [finding] = self.findings()
+        self.assertEqual(finding, {
+            "severity": "high", "package": "curl", "version": "8.1.0", "ecosystem": "debian",
+            "cve": "CVE-2026-0001", "title": "curl flaw", "fix_version": "8.2.0",
+            "fixable": True, "image": self.MAIN_IMAGE})
+
+    def test_v2_only_scores_are_omitted_not_written_empty(self):
+        vuln = dict(self.VULN, CVSS={"bitnami": self.VULN["CVSS"]["bitnami"]})
+        [finding] = self.findings([vuln])
+        self.assertNotIn("cvss", finding)
+
+
 class PushFormsTest(Base):
     """Every docker form that ships an image is scanned; forms that don't push are not."""
 
