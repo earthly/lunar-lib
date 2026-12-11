@@ -77,7 +77,7 @@ docker pull -q "$REPO@$BASE" >/dev/null
 docker build --pull=false --build-arg BASE="$REPO@$BASE" \
   --label "org.opencontainers.image.base.name=docker.io/$REPO:$TAG" \
   --label "$BASE_LABEL=$BASE" \
-  -f "$HERE/Dockerfile.$SCANNER" -t "$CANDIDATE" "$HERE" >&2
+  -f "$HERE/$SCANNER.Dockerfile" -t "$CANDIDATE" "$HERE" >&2
 
 # 1. The release image plus exactly one layer.
 BASE_LAYERS=$(docker image inspect "$REPO@$BASE" --format '{{json .RootFS.Layers}}')

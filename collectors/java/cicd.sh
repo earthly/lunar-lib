@@ -5,8 +5,8 @@ set -e
 # Native-bash: no jq or sed dependency (minimal CI environments may lack both)
 
 # Parse LUNAR_CI_COMMAND JSON array into a command string (pure bash)
-CMD_STR="${LUNAR_CI_COMMAND#\[}"        # strip leading [
-CMD_STR="${CMD_STR%\]}"                 # strip trailing ]
+CMD_STR="${LUNAR_CI_COMMAND#"["}"        # strip leading [
+CMD_STR="${CMD_STR%"]"}"                 # strip trailing ]
 CMD_STR="${CMD_STR//\",\"/ }"           # "," separators -> space
 CMD_STR="${CMD_STR//\"/}"               # drop remaining quotes
 

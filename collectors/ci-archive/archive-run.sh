@@ -230,7 +230,7 @@ PY
   done
   if [ "$code" != "200" ]; then
     s3_code=$(sed -n 's:.*<Code>\(.*\)</Code>.*:\1:p' "$WORK/s3.out" 2>/dev/null | head -1)
-    log "ERROR: S3 upload to s3://${S3_BUCKET}/${KEY} failed: HTTP ${code}${s3_code:+ ($s3_code)}."
+    log "ERROR: S3 upload to s3://${S3_BUCKET}/${KEY} failed: HTTP ${code}${s3_code:+ "($s3_code)"}."
     exit 1
   fi
   URI="s3://${S3_BUCKET}/${KEY}"
@@ -269,5 +269,5 @@ for component in $COMPONENTS; do
   [ -n "$PR" ] && pr_args=(--pr "$PR")
   lunar collect --component "$component" --sha "$SHA" "${pr_args[@]}" \
     --json --array-append ".ci.archive.runs" - < "$WORK/receipt.json"
-  log "recorded ${URI} on ${component}@${SHA}${PR:+ (PR #${PR})}."
+  log "recorded ${URI} on ${component}@${SHA}${PR:+ "(PR #${PR})"}."
 done

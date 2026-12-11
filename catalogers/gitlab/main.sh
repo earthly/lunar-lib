@@ -321,7 +321,7 @@ debug_get() {
     id=$(request_id "$hdr")
     summary=$(jq -r --argjson base "$base" "$DEBUG_JQ summary" "$body" 2>/dev/null) || summary=$(head -c 200 "$body" | tr -d '\r\n')
     [ "$code" = "000" ] && summary=$(tr -d '\r\n' < "$err")
-    printf 'HTTP %s%s: %s' "$code" "${id:+ (request $id)}" "$summary"
+    printf 'HTTP %s%s: %s' "$code" "${id:+ "(request $id)"}" "$summary"
 }
 
 # Called after the transform, so it can say whether each project was cataloged.

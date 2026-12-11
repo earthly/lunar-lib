@@ -84,8 +84,8 @@ INTERVAL="${LUNAR_VAR_GITHUB_APP_POLL_INTERVAL_SECONDS:-10}"
 case "$TIMEOUT" in ''|*[!0-9]*) echo "sonarqube/github-app: github_app_poll_timeout_seconds must be a number of seconds, got '$TIMEOUT'" >&2; exit 1 ;; esac
 case "$INTERVAL" in ''|*[!0-9]*) echo "sonarqube/github-app: github_app_poll_interval_seconds must be a number of seconds, got '$INTERVAL'" >&2; exit 1 ;; esac
 # Base 10, or bash reads a leading 0 as octal ("08" is an error).
-TIMEOUT=$((10#$TIMEOUT))
-INTERVAL=$((10#$INTERVAL))
+TIMEOUT=$((10#${TIMEOUT}))
+INTERVAL=$((10#${INTERVAL}))
 if [ "$INTERVAL" -eq 0 ]; then
     echo "sonarqube/github-app: github_app_poll_interval_seconds must be more than 0" >&2
     exit 1

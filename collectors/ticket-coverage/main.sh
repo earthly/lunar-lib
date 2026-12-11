@@ -27,7 +27,7 @@ fi
 WINDOW_INPUT="${LUNAR_VAR_WINDOW_DAYS:-30}"
 case "$WINDOW_INPUT" in
     ''|*[!0-9]*|??????*) WINDOW=0 ;;
-    *) WINDOW=$((10#$WINDOW_INPUT)) ;;
+    *) WINDOW=$((10#${WINDOW_INPUT})) ;;
 esac
 if [ "$WINDOW" -le 0 ]; then
     echo "window_days must be a positive integer, got '${WINDOW_INPUT}'; using 30." >&2

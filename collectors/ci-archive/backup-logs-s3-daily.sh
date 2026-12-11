@@ -26,7 +26,7 @@ if [ -n "${LUNAR_VAR_GITHUB_APP:-}" ] && APP_TOKEN=$(lunar github-app get-token 
   echo "GitHub auth: GitHub App $LUNAR_VAR_GITHUB_APP" >&2
   export LUNAR_SECRET_GH_TOKEN="$APP_TOKEN"
 elif [ "${LUNAR_VAR_GITHUB_APP_ONLY:-false}" = "true" ]; then
-  echo "GitHub auth: no token from GitHub App ${LUNAR_VAR_GITHUB_APP:-(github_app is not set)}, and github_app_only is set" >&2
+  echo "GitHub auth: no token from GitHub App ${LUNAR_VAR_GITHUB_APP:-"(github_app is not set)"}, and github_app_only is set" >&2
   exit 1
 elif [ -n "${LUNAR_VAR_GITHUB_APP:-}" ]; then
   echo "GitHub auth: GH_TOKEN secret, because GitHub App $LUNAR_VAR_GITHUB_APP minted no token" >&2
@@ -55,7 +55,7 @@ fi
 
 case "$LOOKBACK_INPUT" in
   ''|*[!0-9]*|??????*) LOOKBACK=0 ;;
-  *) LOOKBACK=$((10#$LOOKBACK_INPUT)) ;;
+  *) LOOKBACK=$((10#${LOOKBACK_INPUT})) ;;
 esac
 if [ "$LOOKBACK" -le 0 ]; then
   log "ERROR: daily_backup_lookback_hours must be a positive whole number of hours, got '${LOOKBACK_INPUT}'."
@@ -188,7 +188,7 @@ s3_list() {
       s3_code=$(sed -n 's:.*<Code>\(.*\)</Code>.*:\1:p' "$WORK/list.xml" 2>/dev/null | head -1)
       hint=""
       [ "$s3_code" = "AccessDenied" ] && hint=" The daily backup needs s3:ListBucket on the prefix."
-      log "ERROR: listing s3://${S3_BUCKET}/$1 failed: HTTP ${code}${s3_code:+ ($s3_code)}.${hint}"
+      log "ERROR: listing s3://${S3_BUCKET}/$1 failed: HTTP ${code}${s3_code:+ "($s3_code)"}.${hint}"
       return 1
     fi
     token=$(python3 - "$WORK/list.xml" "$WORK/present" <<'PY'

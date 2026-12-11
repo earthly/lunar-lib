@@ -646,7 +646,7 @@ mkdir -p "$REPO_DIR/services/big"
         printf -- '---\nkind: Domain\nmetadata: {name: domain-%s}\nspec: {subdomainOf: domain-root}\n' "$d"
     done
     for n in $(seq -w 1 3000); do
-        printf -- '---\nkind: System\nmetadata: {name: sys-%s, description: payments ledger system %s}\nspec: {domain: domain-%02d}\n' "$n" "$n" $(( (10#$n % 48) + 1 ))
+        printf -- '---\nkind: System\nmetadata: {name: sys-%s, description: payments ledger system %s}\nspec: {domain: domain-%02d}\n' "$n" "$n" $(( (10#${n} % 48) + 1 ))
     done
 } > "$REPO_DIR/services/big/catalog-info.yaml"
 run_main
