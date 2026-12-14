@@ -162,49 +162,63 @@ jobs:
           printf '%s' "$DOCKERHUB_TOKEN" | docker login -u "$DOCKERHUB_USERNAME" --password-stdin
       - name: Point the -main tags at the short-sha images
         run: |-
-          # A re-run of an older main run must not move -main backwards.
-          if ! remote=$(git ls-remote --exit-code origin refs/heads/main); then
+          # Retags only while origin's main still points at this run's commit, so
+          # re-running an old run, or one whose commit was force-pushed away,
+          # cannot point -main at anything but main's head.
+          # Into variables first, not pipes or process substitutions: `run:`
+          # shells get `bash -e` without pipefail, so only a failed assignment
+          # fails the step.
+          if ! heads=$(git ls-remote origin refs/heads/main); then
             echo "::error::could not read origin's main, so cannot tell whether $GITHUB_SHA is still its head" >&2
             exit 1
           fi
-          remote_sha=${remote%%[[:space:]]*}
+          # ls-remote matches the pattern as a ref suffix (refs/heads/a/refs/heads/main too).
+          remote_sha=$(awk '$2 == "refs/heads/main" {print $1}' <<< "$heads")
+          if [ -z "$remote_sha" ]; then
+            echo "::error::origin has no refs/heads/main, so cannot tell whether $GITHUB_SHA is still its head" >&2
+            exit 1
+          fi
           if [ "$remote_sha" != "$GITHUB_SHA" ]; then
-            echo "::notice::origin's main is now $remote_sha, not $GITHUB_SHA; leaving the -main tags alone"
+            echo "::notice::origin's main points at $remote_sha, not $GITHUB_SHA; leaving the -main tags alone"
             exit 0
           fi
-          # Into a variable first, not a process substitution: `run:` shells
-          # get `bash -e`, which fails the step on a failed assignment but
-          # ignores a failed `< <(...)`.
           refs=$(scripts/pushed-image-refs.sh "$TAG")
-          count=0
+          srcs=()
+          dsts=()
           while read -r ref; do
             # A herestring of "" still yields one empty line.
             [ -n "$ref" ] || continue
             if [ "${ref%-"$TAG"}" = "$ref" ]; then
-              echo "::error::$ref does not end in -$TAG, so there is no -main tag to derive from it" >&2
+              echo "::error::$ref does not end in -$TAG, so there is no -main tag to derive from it; no tag was changed" >&2
               exit 1
             fi
-            main_ref="${ref%-"$TAG"}-main"
-            for attempt in 1 2 3; do
-              # --prefer-index=false copies a single-platform manifest as is
-              # instead of wrapping it in a new index, so both tags share a digest.
-              if docker buildx imagetools create --prefer-index=false -t "$main_ref" "$ref"; then
-                break
-              fi
-              if [ "$attempt" -eq 3 ]; then
-                echo "::error::could not point $main_ref at $ref after 3 attempts" >&2
-                exit 1
-              fi
-              echo "pointing $main_ref at $ref failed (attempt $attempt/3), retrying in 10s" >&2
-              sleep 10
-            done
-            count=$((count + 1))
+            srcs+=("$ref")
+            dsts+=("${ref%-"$TAG"}-main")
           done <<< "$refs"
-          if [ "$count" -eq 0 ]; then
+          if [ "${#srcs[@]}" -eq 0 ]; then
             echo "::error::resolved no pushed images, so no -main tag was updated" >&2
             exit 1
           fi
-          echo "Pointed $count -main tags at the -$TAG images"
+          failed=()
+          for i in "${!srcs[@]}"; do
+            for attempt in 1 2 3; do
+              # --prefer-index=false copies a single-platform manifest as is
+              # instead of wrapping it in a new index, so both tags share a digest.
+              if docker buildx imagetools create --prefer-index=false -t "${dsts[$i]}" "${srcs[$i]}"; then
+                continue 2
+              fi
+              if [ "$attempt" -lt 3 ]; then
+                echo "pointing ${dsts[$i]} at ${srcs[$i]} failed (attempt $attempt/3), retrying in 30s" >&2
+                sleep 30
+              fi
+            done
+            failed+=("${dsts[$i]}")
+          done
+          if [ "${#failed[@]}" -gt 0 ]; then
+            echo "::error::could not point ${#failed[@]} of ${#srcs[@]} -main tags at their -$TAG images after 3 attempts each: ${failed[*]}" >&2
+            exit 1
+          fi
+          echo "Pointed ${#srcs[@]} -main tags at the -$TAG images"
 
   # WORKAROUND — remove this job once the Lunar CI tracer can trace an Earthly
   # build. We build and push with `earthly --push +all`, and the tracer doesn't
