@@ -34,6 +34,14 @@ CI_CONTEXT = {
 RUN = {"pipeline": "CI", "run_id": "36909154652", "attempt": 2, "job": "pack", "step": 5}
 SOURCE = {"tool": "npm", "integration": "ci"}
 
+
+def agent_status(code, signal=None):
+    """CI_CONTEXT from an agent that reports how the command ended. Older agents don't."""
+    status = {"LUNAR_CI_COMMAND_EXIT_CODE": code}
+    if signal is not None:
+        status["LUNAR_CI_COMMAND_EXIT_SIGNAL"] = signal
+    return dict(CI_CONTEXT, **status)
+
 # A library with one public import, loadable with import and with require.
 BUTTON = {
     "name": "@acme/ui",
@@ -185,6 +193,29 @@ class RealNpmPackTest(HookTest):
             record["missing_targets"],
             [{"field": "main", "target": "./dist/index.cjs"}, {"field": "bin", "key": "acme-ui", "target": "./dist/cli.cjs"}],
         )
+
+    def test_reported_success_is_inspected_as_before(self):
+        archive = self.pack(BUTTON, BUTTON_FILES)
+        command = ("npm", "pack", "--pack-destination", "out")
+        (unknown,) = self.hook(command)
+        (record,) = self.hook(command, ci=agent_status("0"))
+        self.assertEqual(record, unknown)
+        self.assertEqual((record["digest"], record["missing_targets"]), (sha256(archive), []))
+
+    def test_failed_pack_next_to_a_leftover_archive(self):
+        # A complete archive from an earlier pack, then a pack whose prepack script fails.
+        leftover = tar_pack(self.out, BUTTON, BUTTON_FILES, name="acme-ui-1.0.0.tgz")
+        manifest = dict(BUTTON, scripts={"prepack": "exit 3"})
+        write_tree(self.work, dict(BUTTON_FILES, **{"package.json": json.dumps(manifest)}))
+        command = ("npm", "pack", "--pack-destination", "out")
+        npm = subprocess.run(command, cwd=self.work, capture_output=True)
+        self.assertNotEqual(npm.returncode, 0)
+        self.assertEqual(os.listdir(self.out), ["acme-ui-1.0.0.tgz"])
+        # An agent that doesn't report the exit status can only read the leftover.
+        (unknown,) = self.hook(command)
+        self.assertEqual((unknown["digest"], unknown["missing_targets"]), (sha256(leftover), []))
+        (record,) = self.hook(command, ci=agent_status(str(npm.returncode)))
+        self.assertEqual(record, {"source": SOURCE, **RUN, "error": f"npm pack failed (exit {npm.returncode})"})
 
 
 class RealNpmWorkspacePackTest(HookTest):
@@ -432,6 +463,88 @@ class ArchiveTest(HookTest):
         for tool in ["node", "dirname"]:
             os.symlink(shutil.which(tool), os.path.join(tools, tool))
         self.assertIn("tar was not found on the runner", self.error(path=tools, bin_dir=empty))
+
+
+class ExitStatusTest(HookTest):
+    """How npm pack ended, as an agent that reports it sets it. Older agents leave it unset."""
+
+    FAILED = {"source": SOURCE, **RUN, "error": "npm pack failed (exit 1)"}
+
+    def leave_archive(self, name="acme-ui-1.0.0.tgz"):
+        """An archive from an earlier pack, complete, so reading it would pass."""
+        return tar_pack(self.out, BUTTON, BUTTON_FILES, name=name)
+
+    def test_success_with_an_archive_is_inspected(self):
+        archive = self.leave_archive()
+        (record,) = self.hook(ci=agent_status("0"))
+        self.assertNotIn("error", record)
+        self.assertEqual((record["digest"], record["checked_target_count"], record["missing_targets"]), (sha256(archive), 2, []))
+
+    def test_success_without_an_archive_is_not_reported_as_a_failed_pack(self):
+        os.makedirs(self.out)
+        for destination in ["out", "never-created"]:
+            with self.subTest(destination=destination):
+                (record,) = self.hook(destination=destination, ci=agent_status("0"))
+                self.assertEqual(
+                    record["error"],
+                    f"npm pack succeeded but left no .tgz archive in {destination}. Point pack_destination at the directory npm packs into.",
+                )
+
+    def test_failure_is_reported_whether_or_not_an_archive_is_left(self):
+        for leftover in [False, True]:
+            with self.subTest(leftover=leftover):
+                shutil.rmtree(self.out, ignore_errors=True)
+                if leftover:
+                    self.leave_archive()
+                self.assertEqual(self.hook(ci=agent_status("1")), [self.FAILED])
+
+    def test_failed_workspace_pack_reads_none_of_the_archives(self):
+        self.leave_archive()
+        tar_pack(self.out, dict(BUTTON, name="@acme/icons"), BUTTON_FILES, name="acme-icons-1.0.0.tgz")
+        self.assertEqual(self.hook(("npm", "pack", "--workspaces"), ci=agent_status("1")), [self.FAILED])
+
+    def test_failure_names_the_signal_that_killed_npm(self):
+        self.leave_archive()
+        for code, signal, message in [
+            ("137", "9", "npm pack failed (exit 137, killed by signal 9)"),
+            ("143", "15", "npm pack failed (exit 143, killed by signal 15)"),
+            ("143", None, "npm pack failed (exit 143)"),
+            ("1", "9", "npm pack failed (exit 1)"),
+            ("137", "SIGKILL", "npm pack failed (exit 137)"),
+        ]:
+            with self.subTest(code=code, signal=signal):
+                (record,) = self.hook(ci=agent_status(code, signal))
+                self.assertEqual(record["error"], message)
+
+    def test_success_does_not_loosen_which_archive_is_read(self):
+        self.leave_archive()
+        self.leave_archive("acme-ui-0.9.0.tgz")
+        (record,) = self.hook(ci=agent_status("0"))
+        self.assertIn("2 .tgz archives in out after npm pack", record["error"])
+
+    def test_older_agent_keeps_the_fresh_directory_rule(self):
+        # No status: an empty directory catches a failed pack, a leftover archive doesn't.
+        os.makedirs(self.out)
+        (record,) = self.hook()
+        self.assertIn("No .tgz archive in out after npm pack. npm may have failed", record["error"])
+        archive = self.leave_archive()
+        (record,) = self.hook()
+        self.assertEqual((record["digest"], record["missing_targets"]), (sha256(archive), []))
+
+    def test_unusable_status_is_read_as_unknown(self):
+        archive = self.leave_archive()
+        for code in ["", "abc", "-1", "256", "01", "1.0", " 1", "1\n", "٣", "３"]:
+            with self.subTest(code=code):
+                (record,) = self.hook(ci=agent_status(code))
+                self.assertNotIn("error", record)
+                self.assertEqual(record["digest"], sha256(archive))
+
+    def test_failure_of_a_command_it_does_not_inspect_records_nothing(self):
+        self.leave_archive()
+        for command in [("npm", "pack", "--dry-run"), ("npm", "pack", "lodash@4.17.21"), ("npm", "pack", "./a", "./b"), ("npm", "install")]:
+            with self.subTest(command=command):
+                self.assertEqual(self.hook(command, ci=agent_status("1")), [])
+        self.assertEqual(self.hook(destination=None, ci=agent_status("1")), [])
 
 
 if __name__ == "__main__":

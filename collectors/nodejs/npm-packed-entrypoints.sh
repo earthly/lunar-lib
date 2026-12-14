@@ -10,9 +10,11 @@ set -e
 # which write one archive per package into the same directory. A dry run, a
 # registry spec such as `npm pack lodash@4` and a pack of several specs are left alone.
 #
-# The hook can't see npm's exit status, so a failed pack next to an older archive
-# would be read as that older archive. Pack into a new, empty directory each time:
-# a failed pack then leaves no archive, which is recorded as an error.
+# A pack the agent saw fail (LUNAR_CI_COMMAND_EXIT_CODE) is recorded as failed, and
+# no archive is read. Older agents don't report the exit status, so a failed pack
+# next to an older archive would be read as that older archive. Pack into a new,
+# empty directory each time: a failed pack then leaves no archive, which is
+# recorded as an error.
 
 DEST_INPUT=${LUNAR_VAR_PACK_DESTINATION:-}
 if [[ -z "$DEST_INPUT" ]]; then
@@ -78,5 +80,6 @@ mode=one
 if [[ $workspaces == true ]]; then
     mode=every
 fi
+stop_if_pack_failed
 find_node
 inspect_dir "$dest_shown" "$(absolute_path "$PWD" "$dest_shown")" "$mode"
