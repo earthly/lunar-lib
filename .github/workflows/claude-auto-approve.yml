@@ -120,4 +120,11 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PR_NUMBER: ${{ steps.pr.outputs.pr_number }}
         run: |
+          LAST_STATE=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/reviews" --paginate \
+            --jq '.[] | select(.user.login == "github-actions[bot]") | .state' | tail -n 1)
+          if [ "$LAST_STATE" = "APPROVED" ]; then
+            echo "PR #$PR_NUMBER is already approved by github-actions[bot]"
+            exit 0
+          fi
           gh pr review "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --approve
+          echo "Approved PR #$PR_NUMBER"
