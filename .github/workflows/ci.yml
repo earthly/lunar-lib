@@ -150,7 +150,7 @@ jobs:
     needs: [build-and-push]
     if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.build-and-push.result == 'success' }}
     runs-on: ubuntu-latest
-    # Backstop above the retag step's worst case (29 refs x 3 bounded attempts).
+    # Backstop above the retag step's own 120-minute budget.
     timeout-minutes: 150
     env:
       TAG: ${{ needs.build-and-push.outputs.tag }}
@@ -167,8 +167,8 @@ jobs:
           # Checked once before retagging: skip unless origin's main still points at
           # this run's commit. A newer main run cancels this one mid-loop.
           # Into variables, not pipes or `< <(...)`: `run:` shells get `bash -e`
-          # without pipefail, which ignores a failure in an earlier pipe stage or
-          # a process substitution but fails the step on a failed `var=$(...)`.
+          # without pipefail, which ignores a failed earlier pipe stage; a failed
+          # `< <(...)` is ignored either way; a failed `var=$(...)` fails the step.
           if ! heads=$(git ls-remote origin refs/heads/main); then
             echo "::error::could not read origin's main, so cannot tell whether $GITHUB_SHA is still its head" >&2
             exit 1
@@ -200,12 +200,19 @@ jobs:
             echo "::error::resolved no pushed images, so no -main tag was updated" >&2
             exit 1
           fi
+          # Refs left when the budget runs out count as failed, so the summary
+          # below always prints before the job's timeout.
+          budget=$((120 * 60))
           failed=()
           for i in "${!srcs[@]}"; do
             for attempt in 1 2 3; do
+              if [ "$SECONDS" -ge "$budget" ]; then
+                echo "out of time before pointing ${dsts[$i]} at ${srcs[$i]}" >&2
+                break
+              fi
               # --prefer-index=false copies a single-platform manifest as is
               # instead of wrapping it in a new index, so both tags share a digest.
-              if timeout 60 docker buildx imagetools create --prefer-index=false -t "${dsts[$i]}" "${srcs[$i]}"; then
+              if timeout -k 10 60 docker buildx imagetools create --prefer-index=false -t "${dsts[$i]}" "${srcs[$i]}"; then
                 continue 2
               fi
               if [ "$attempt" -lt 3 ]; then
@@ -216,7 +223,7 @@ jobs:
             failed+=("${dsts[$i]}")
           done
           if [ "${#failed[@]}" -gt 0 ]; then
-            echo "::error::could not point ${#failed[@]} of ${#srcs[@]} -main tags at their -$TAG images after 3 attempts each: ${failed[*]}" >&2
+            echo "::error::could not point ${#failed[@]} of ${#srcs[@]} -main tags at their -$TAG images (3 attempts each, 120-minute budget): ${failed[*]}" >&2
             exit 1
           fi
           echo "Pointed ${#srcs[@]} -main tags at the -$TAG images"
