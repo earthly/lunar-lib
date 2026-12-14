@@ -438,6 +438,72 @@ class MultiImageTest(Base):
         self.assertEqual([i["image"] for i in scan["images"]], ["ghcr.io/acme/api:v1", "ghcr.io/acme/worker:v1"])
 
 
+class FixDatesAndCvssTest(Base):
+    """Each finding carries grype's fix-availability dates and the CVSS scores of the
+    advisory and its related ids. Both keys are omitted, never written empty, when
+    grype reports nothing."""
+
+    MATCH = {
+        "vulnerability": {
+            "id": "GHSA-qppj-fm5r-hxr3", "severity": "Medium",
+            "fix": {"state": "fixed", "versions": ["0.17.0"], "available": [
+                {"version": "0.17.0", "date": "2023-10-14", "kind": "first-observed"},
+                {"version": "0.18.0", "date": "2023-11-08"}]},
+            "cvss": [{"type": "Secondary", "version": "3.1",
+                      "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:L",
+                      "metrics": {"baseScore": 5.3, "impactScore": 1.5}, "vendorMetadata": {}}],
+        },
+        "relatedVulnerabilities": [
+            {"id": "CVE-2023-44487", "cvss": [
+                {"source": "nvd@nist.gov", "type": "Primary", "version": "3.1",
+                 "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H",
+                 "metrics": {"baseScore": 7.5}, "vendorMetadata": {}}]},
+            {"id": "GO-2023-2102"},
+        ],
+        "artifact": {"name": "golang.org/x/net", "version": "v0.10.0", "type": "go-module"},
+    }
+
+    def findings(self, matches=None):
+        if matches is not None:
+            results = json.loads(self.GRYPE_RESULTS)
+            results["matches"] = matches
+            self.fixture("grype-results.json", json.dumps(results))
+        result, log = self.run_script(dict(self.CRON_ENV))
+        self.assertEqual(result.returncode, 0, msg=result.stderr)
+        return self.collected(log, ".container_scan")["findings"]
+
+    def test_fix_dates_and_cvss_are_copied_onto_the_finding(self):
+        [finding] = self.findings([self.MATCH])
+        self.assertEqual(finding["fix_dates"], [
+            {"version": "0.17.0", "date": "2023-10-14", "kind": "first-observed"},
+            {"version": "0.18.0", "date": "2023-11-08"}])
+        # The advisory's own score (grype gives it no source) first, then each related id's.
+        self.assertEqual(finding["cvss"], [
+            {"id": "GHSA-qppj-fm5r-hxr3", "type": "Secondary", "version": "3.1", "score": 5.3},
+            {"id": "CVE-2023-44487", "source": "nvd@nist.gov", "type": "Primary", "version": "3.1", "score": 7.5}])
+        # Appended after the existing keys, which keep their order.
+        self.assertEqual(list(finding), [
+            "severity", "package", "version", "ecosystem", "cve", "title", "fix_version",
+            "fixable", "image", "aliases", "fix_dates", "cvss"])
+
+    def test_both_are_absent_when_grype_reports_neither(self):
+        # The stock match has no fix.available and no cvss: the finding is unchanged.
+        [finding] = self.findings()
+        self.assertEqual(finding, {
+            "severity": "high", "package": "curl", "version": "8.1.0", "ecosystem": "deb",
+            "cve": "CVE-2026-0001", "title": "curl flaw", "fix_version": "8.2.0",
+            "fixable": True, "image": self.MAIN_IMAGE})
+
+    def test_empty_lists_are_omitted_not_written_empty(self):
+        match = json.loads(json.dumps(self.MATCH))
+        match["vulnerability"]["fix"]["available"] = []
+        match["vulnerability"]["cvss"] = []
+        match["relatedVulnerabilities"][0]["cvss"] = []
+        [finding] = self.findings([match])
+        self.assertNotIn("fix_dates", finding)
+        self.assertNotIn("cvss", finding)
+
+
 class PushFormsTest(Base):
     """Every docker form that ships an image is scanned; forms that don't push are not."""
 

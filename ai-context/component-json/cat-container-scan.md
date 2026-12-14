@@ -87,6 +87,7 @@ scanner in `source.tool`, and each record stays within its own cap.
 - `.container_scan.summary.has_critical` — Any criticals (across every scanned image)
 - `.container_scan.findings[].image` — Which image a finding was seen in
 - `.container_scan.findings[].aliases` — Other ids for the same advisory (grype's GHSA finding lists the CVE, trivy's CVE finding the GHSA); absent when none
+- `.container_scan.findings[].cvss` / `.fix_dates` — CVSS base scores (`id`, `source`, `version`, `score`, and grype's `type`) and grype's fix-availability dates (`version`, `date`, `kind`); each absent when none
 - `.container_scan.images[]` — Per-image `vulnerabilities` / `summary` / `os`
 - `.container_scan.errors[]` — Pushed images the scanner could not pull or scan
 - `.container_scan.digest` — Registry digest of the primary image (absent when unresolved)

@@ -132,6 +132,7 @@ test:
     BUILD ./policies/github-actions+test
     BUILD ./policies/sca+test
     BUILD ./policies/container-scan+test
+    BUILD ./policies/vulnerability-sla+test
     BUILD ./policies/repo-boilerplate+test
     BUILD ./policies/dependencies+test
     BUILD ./policies/container+test
