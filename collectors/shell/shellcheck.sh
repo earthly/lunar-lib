@@ -42,6 +42,7 @@ parse_findings=$(cat <<'PY'
 import json
 import sys
 
+# File names may not be valid UTF-8; don't fail on them.
 raw = sys.stdin.buffer.read().decode("utf-8", "surrogateescape") or "[]"
 try:
     findings = json.loads(raw)

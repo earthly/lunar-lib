@@ -142,7 +142,7 @@ class Base(unittest.TestCase):
         out = {}
         path = None
         payload = []
-        with open(self.capture) as f:
+        with open(self.capture, encoding="utf-8") as f:
             for line in f:
                 line = line.rstrip("\n")
                 if line.startswith("COLLECT "):
@@ -236,7 +236,7 @@ class TestFindings(Base):
             self.assertEqual(native[f"{level}_count"], n // 4)
 
     def test_non_utf8_file_name_under_strict_locale(self):
-        """ShellCheck prints non-UTF-8 file names as raw bytes."""
+        """A non-UTF-8 file name is parsed under a strict UTF-8 locale."""
         probe = subprocess.run(
             ["python3", "-c", "import sys; print(sys.stdin.errors)"],
             env=self.env(STRICT_UTF8_ENV),
@@ -256,7 +256,8 @@ class TestFindings(Base):
         out = self.collected()
         warnings = out[".lang.shell.lint"]["warnings"]
         self.assertEqual(len(warnings), 2)
-        self.assertTrue(warnings[0]["file"].startswith("bad-"))
+        # jq turns the undecodable bytes into U+FFFD.
+        self.assertEqual(warnings[0]["file"], "bad-\ufffd\ufffd\ufffd.sh")
         native = out[".lang.shell.native.shellcheck"]
         self.assertEqual(native["error_count"], 1)
         self.assertEqual(native["info_count"], 1)
