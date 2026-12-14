@@ -141,11 +141,37 @@ jobs:
           TAG: ${{ steps.names.outputs.tag }}
         run: |-
           earthly --ci --push +all --VERSION "$TAG"
-      - name: Point the -main tags at the short-sha images
-        if: github.ref == 'refs/heads/main'
+
+  # build-and-push tags main's images with the short sha only. This moves each
+  # <prefix>-main tag to the manifest pushed as <prefix>-<sha>, so both share
+  # one digest.
+  retag-main:
+    name: point -main tags at the sha images
+    needs: [build-and-push]
+    if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.build-and-push.result == 'success' }}
+    runs-on: ubuntu-latest
+    env:
+      TAG: ${{ needs.build-and-push.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Login
         env:
-          TAG: ${{ steps.names.outputs.tag }}
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
         run: |-
+          printf '%s' "$DOCKERHUB_TOKEN" | docker login -u "$DOCKERHUB_USERNAME" --password-stdin
+      - name: Point the -main tags at the short-sha images
+        run: |-
+          # A re-run of an older main run must not move -main backwards.
+          if ! remote=$(git ls-remote --exit-code origin refs/heads/main); then
+            echo "::error::could not read origin's main, so cannot tell whether $GITHUB_SHA is still its head" >&2
+            exit 1
+          fi
+          remote_sha=${remote%%[[:space:]]*}
+          if [ "$remote_sha" != "$GITHUB_SHA" ]; then
+            echo "::notice::origin's main is now $remote_sha, not $GITHUB_SHA; leaving the -main tags alone"
+            exit 0
+          fi
           # Into a variable first, not a process substitution: `run:` shells
           # get `bash -e`, which fails the step on a failed assignment but
           # ignores a failed `< <(...)`.
@@ -159,12 +185,19 @@ jobs:
               exit 1
             fi
             main_ref="${ref%-"$TAG"}-main"
-            # --prefer-index=false copies a single-platform manifest as is
-            # instead of wrapping it in a new index, so both tags share a digest.
-            if ! docker buildx imagetools create --prefer-index=false -t "$main_ref" "$ref"; then
-              echo "::error::could not point $main_ref at $ref" >&2
-              exit 1
-            fi
+            for attempt in 1 2 3; do
+              # --prefer-index=false copies a single-platform manifest as is
+              # instead of wrapping it in a new index, so both tags share a digest.
+              if docker buildx imagetools create --prefer-index=false -t "$main_ref" "$ref"; then
+                break
+              fi
+              if [ "$attempt" -eq 3 ]; then
+                echo "::error::could not point $main_ref at $ref after 3 attempts" >&2
+                exit 1
+              fi
+              echo "pointing $main_ref at $ref failed (attempt $attempt/3), retrying in 10s" >&2
+              sleep 10
+            done
             count=$((count + 1))
           done <<< "$refs"
           if [ "$count" -eq 0 ]; then
