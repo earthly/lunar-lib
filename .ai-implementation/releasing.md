@@ -262,7 +262,7 @@ For release branches, the `build-and-push` job:
 4. Earthly builds every `+image` target listed in the root `Earthfile` `+all` target, passing `VERSION` as a build arg
 5. Each plugin's Earthfile uses `SAVE IMAGE --push earthly/lunar-lib:{name}-$VERSION`
 
-On `main` branch only, CI also pushes images tagged with the short git SHA (first 8 chars).
+On `main`, `build-and-push` runs `+all` once with `--VERSION` set to the short git SHA (first 8 chars), so it pushes `{name}-<sha>` images. The `retag-main` job then points each `{name}-main` tag at the same manifest with `docker buildx imagetools create`, so the two tags share a digest. It skips with a notice if `main` has moved past that commit, so re-running an old run can't move `-main` backwards. `record pushed images for CVE scan` records the `{name}-<sha>` refs and doesn't wait for `retag-main`.
 
 ### Required secrets (configured in GitHub repo settings)
 
