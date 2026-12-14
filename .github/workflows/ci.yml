@@ -232,6 +232,45 @@ jobs:
   # Needs the LUNAR_HUB_HOST repo *variable* (the host isn't hardcoded in this
   # public file) and the LUNAR_INTERNAL_HUB_TOKEN secret. Missing either one
   # fails the job: skipping it silently is how lunar-lib shipped unscanned.
+  # TEMPORARY (drop before merge): dry-runs retag-main's imagetools call on
+  # this PR's images and checks the would-be -main digest equals the source's.
+  retag-dry-run:
+    name: TEMP retag dry run
+    needs: [build-and-push]
+    if: ${{ !cancelled() && github.event_name == 'pull_request' && needs.build-and-push.result == 'success' }}
+    runs-on: ubuntu-latest
+    env:
+      TAG: ${{ needs.build-and-push.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Login
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |-
+          printf '%s' "$DOCKERHUB_TOKEN" | docker login -u "$DOCKERHUB_USERNAME" --password-stdin
+      - name: Dry-run the retag for every pushed image
+        shell: bash
+        run: |-
+          docker buildx version
+          refs=$(scripts/pushed-image-refs.sh "$TAG")
+          n=0; bad=0
+          while read -r ref; do
+            [ -n "$ref" ] || continue
+            n=$((n + 1))
+            src=$(docker buildx imagetools inspect "$ref" --format '{{json .Manifest}}' | jq -r '.digest + " " + .mediaType')
+            out=$(docker buildx imagetools create --dry-run --prefer-index=false -t "${ref%-"$TAG"}-main" "$ref")
+            dry="sha256:$(printf '%s' "$out" | sha256sum | cut -d' ' -f1)"
+            if [ "${src%% *}" = "$dry" ]; then
+              echo "same   $ref ($src)"
+            else
+              echo "::error::differs $ref: source $src, dry-run $dry"
+              bad=$((bad + 1))
+            fi
+          done <<< "$refs"
+          echo "$n refs, $bad differ"
+          [ "$n" -gt 0 ] && [ "$bad" -eq 0 ]
+
   record-pushed-images:
     name: record pushed images for CVE scan
     needs: [build-and-push]
