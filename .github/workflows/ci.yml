@@ -124,7 +124,6 @@ jobs:
           else
             RAW_BRANCH="$REF_NAME"
           fi
-          echo "BRANCH_NAME=${RAW_BRANCH//\//-}" >> "$GITHUB_ENV"
           if [ "${{ github.ref }}" == "refs/heads/main" ]; then
             echo "tag=${GITHUB_SHA::8}" >> "$GITHUB_OUTPUT"
           else
@@ -138,12 +137,41 @@ jobs:
         run: |-
           echo "${{secrets.DOCKERHUB_TOKEN}}" | docker login -u "${{secrets.DOCKERHUB_USERNAME}}" --password-stdin
       - name: Build & Push
+        env:
+          TAG: ${{ steps.names.outputs.tag }}
         run: |-
-          earthly --ci --push +all --VERSION "$BRANCH_NAME"
-      - name: Build & Push (git sha as tag on main branch only)
+          earthly --ci --push +all --VERSION "$TAG"
+      - name: Point the -main tags at the short-sha images
         if: github.ref == 'refs/heads/main'
+        env:
+          TAG: ${{ steps.names.outputs.tag }}
         run: |-
-          earthly --ci --push +all --VERSION "${GITHUB_SHA::8}"
+          # Into a variable first, not a process substitution: `run:` shells
+          # get `bash -e`, which fails the step on a failed assignment but
+          # ignores a failed `< <(...)`.
+          refs=$(scripts/pushed-image-refs.sh "$TAG")
+          count=0
+          while read -r ref; do
+            # A herestring of "" still yields one empty line.
+            [ -n "$ref" ] || continue
+            if [ "${ref%-"$TAG"}" = "$ref" ]; then
+              echo "::error::$ref does not end in -$TAG, so there is no -main tag to derive from it" >&2
+              exit 1
+            fi
+            main_ref="${ref%-"$TAG"}-main"
+            # --prefer-index=false copies a single-platform manifest as is
+            # instead of wrapping it in a new index, so both tags share a digest.
+            if ! docker buildx imagetools create --prefer-index=false -t "$main_ref" "$ref"; then
+              echo "::error::could not point $main_ref at $ref" >&2
+              exit 1
+            fi
+            count=$((count + 1))
+          done <<< "$refs"
+          if [ "$count" -eq 0 ]; then
+            echo "::error::resolved no pushed images, so no -main tag was updated" >&2
+            exit 1
+          fi
+          echo "Pointed $count -main tags at the -$TAG images"
 
   # WORKAROUND — remove this job once the Lunar CI tracer can trace an Earthly
   # build. We build and push with `earthly --push +all`, and the tracer doesn't
