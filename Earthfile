@@ -96,6 +96,7 @@ test:
     BUILD ./collectors/grype+test
     BUILD ./collectors/docker+test
     BUILD --pass-args ./collectors/docker+test-main
+    BUILD ./collectors/shell+test
     BUILD ./collectors/codeql+test
     BUILD ./collectors/terraform+test
     BUILD ./collectors/java+test
