@@ -262,7 +262,9 @@ For release branches, the `build-and-push` job:
 4. Earthly builds every `+image` target listed in the root `Earthfile` `+all` target, passing `VERSION` as a build arg
 5. Each plugin's Earthfile uses `SAVE IMAGE --push earthly/lunar-lib:{name}-$VERSION`
 
-On `main`, `build-and-push` runs `+all` once with `--VERSION` set to the short git SHA (first 8 chars), so it pushes `{name}-<sha>` images. The `retag-main` job then points each `{name}-main` tag at the same manifest with `docker buildx imagetools create`, so the two tags share a digest. It skips with a notice if `main` has moved past that commit, so re-running an old run can't move `-main` backwards. `record pushed images for CVE scan` records the `{name}-<sha>` refs and doesn't wait for `retag-main`.
+On `main`, `build-and-push` runs `+all` once with `--VERSION` set to the short git SHA (first 8 chars), so it pushes `{name}-<sha>` images. The `retag-main` job then points each `{name}-main` tag at the same manifest with `docker buildx imagetools create`, so the two tags share a digest. It skips with a notice whenever `main` no longer points at that commit (a newer push or a force-push), so `-main` only ever follows `main`'s head. `record pushed images for CVE scan` records the `{name}-<sha>` refs and doesn't wait for `retag-main`.
+
+If `retag-main` fails, re-run it only while `main` still points at that commit. A re-run of an older main run joins the same concurrency group and can cancel a newer main run that is still in progress, CVE record included.
 
 ### Required secrets (configured in GitHub repo settings)
 
