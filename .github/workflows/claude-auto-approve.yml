@@ -119,6 +119,8 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PR_NUMBER: ${{ steps.pr.outputs.pr_number }}
+        # bash -eo pipefail, so a failed review lookup fails the step.
+        shell: bash
         run: |
           LAST_STATE=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/reviews" --paginate \
             --jq '.[] | select(.user.login == "github-actions[bot]") | .state' | tail -n 1)
