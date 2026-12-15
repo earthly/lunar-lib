@@ -231,6 +231,12 @@ base-image:
     # process running the script, which git otherwise refuses to read.
     # >=2.54.1-r0 fixes CVE-2026-111760; apk fails the build rather than ship older.
     RUN apk add --no-cache 'git>=2.54.1-r0' && git config --system --add safe.directory '*'
+    # TEST ONLY, not for merge (ENG-2652, earthly/lunar#3947): replace the
+    # released lunar_policy with the PR's build, which reports what each check
+    # read. Both are version 0.2.3, so a policy's requirements.txt pin is
+    # already satisfied and nothing is downloaded when a policy runs.
+    COPY --dir lunar-policy-under-test /opt/lunar-policy-under-test
+    RUN pip install --no-cache-dir --force-reinstall --no-deps /opt/lunar-policy-under-test
     ARG VERSION=main
     SAVE IMAGE --push earthly/lunar-lib:base-$VERSION
 

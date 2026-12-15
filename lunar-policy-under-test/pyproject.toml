@@ -1,0 +1,44 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "lunar_policy"
+version = "0.2.3"
+description = "Lunar Policy SDK"
+readme = "README.md"
+requires-python = ">=3.9"
+classifiers = [
+    "Programming Language :: Python :: 3.9",
+    "Development Status :: 2 - Pre-Alpha",
+    "Intended Audience :: Developers",
+    "Operating System :: OS Independent",
+    "License :: OSI Approved :: Mozilla Public License 2.0 (MPL 2.0)",
+]
+
+[project.urls]
+homepage = "https://earthly.dev"
+repository = "https://github.com/earthly/egov"
+
+[tool.hatch.build]
+exclude = [
+    "tests/generate_sample.go",
+]
+
+[tool.ruff]
+exclude = [
+    "src/lunar_policy/nodepath_parser.py"
+]
+line-length = 120
+
+# ruff's built-in default rule set expanded substantially in 0.16.0 (isort,
+# pyupgrade, flake8-simplify, tryceratops, flake8-future-annotations, ...).
+# With no explicit select an unpinned ruff silently starts enforcing new rules
+# on unchanged code. Pin the lint set to ruff's classic pyflakes + pycodestyle
+# defaults so lint stays reproducible across ruff upgrades.
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F"]
+
+[tool.ruff.format]
+quote-style = "single"
+indent-style = "space"
