@@ -126,18 +126,13 @@ If not specified, policies are associated with the built-in "default" initiative
 
 #### `reuse`
 
-A Hub with policy result reuse on does not run a policy again when the Component JSON values it read are unchanged: it copies the earlier result. The default is `true`, so write policies that are correct to reuse: see [Writing Reusable Policies](#writing-reusable-policies).
+A Hub with policy result reuse on copies a policy's earlier result instead of running it when the Component JSON values it read are unchanged. That is only correct when the result depends on nothing but values read through the `Check`, the policy's inputs, and the component's ID and catalog meta. Write policies that way:
 
-Set `reuse: false` in `lunar-policy.yml` only on a policy that can't be written that way, so it runs on every evaluation:
+- For the PR or the commit, read `.vcs.pr` (the `github` and `gitlab` collectors write it, with `head_sha`), not `LUNAR_COMPONENT_PR` or `LUNAR_COMPONENT_GIT_SHA`.
+- Fetch anything from the network in a collector.
+- Prefer `get_value` to `get_all_values`: a run that calls it is never reused.
 
-```yaml
-policies:
-  - name: report-is-recent
-    reuse: false
-    mainPython: ./report-is-recent.py
-```
-
-A policy that imports a shared module is as reusable as that module: `rerun_hint.py` reads `LUNAR_COMPONENT_PR`, so every policy that uses it sets `reuse: false`.
+Set `reuse: false` on the policy in `lunar-policy.yml` (default `true`) when that isn't possible: the result depends on the clock or on `LUNAR_COMPONENT_TAGS`, `LUNAR_COMPONENT_DOMAIN` or `LUNAR_COMPONENT_OWNER`, the policy has a side effect, or it imports a shared module that does any of this, such as `rerun_hint.py`.
 
 #### `include` and `exclude`
 
@@ -277,8 +272,6 @@ Gets all values at a path across all collected deltas (for paths collected multi
 # If multiple CI jobs collected to .builds[]
 all_builds = c.get_all_values(".builds")
 ```
-
-A run that calls `get_all_values` is never [reused](#writing-reusable-policies). Use `get_value` when the merged value is enough.
 
 ### Assertion Methods
 
@@ -632,66 +625,16 @@ if not definitions.exists():
     return c
 ```
 
-## Writing Reusable Policies
-
-A Hub with policy result reuse on doesn't run a policy when an earlier run of it on the same component read the same values: it copies that run's result. Most evaluations re-read data that hasn't changed, so a reusable policy skips most of its runs. Reuse is the default. Write for it, and set [`reuse: false`](#reuse) only when none of the rewrites below applies.
-
-### What a Result May Depend On
-
-The Hub accounts for these, so a policy can use them freely:
-
-| Input | How the policy reads it |
-|-------|-------------------------|
-| Component JSON values | Through the `Check` and its nodes: `get_value`, `get_value_or_default`, `exists`, `get_node`, the assertions and iteration. Each read records its path. |
-| Policy inputs | `variable_or_default` |
-| The component's ID and catalog meta | `LUNAR_COMPONENT_ID`, `LUNAR_COMPONENT_META` |
-| The policy's own code and image | |
-
-A result that depends on anything else is copied to evaluations where it is wrong: the PR number, the commit SHA and the time are not part of what the Hub compares.
-
-### Rewrites
-
-| The policy reads | Do this instead |
-|------------------|-----------------|
-| `LUNAR_COMPONENT_PR`, `LUNAR_COMPONENT_GIT_SHA` | Read the fact from the Component JSON. The `github` and `gitlab` collectors write `.vcs.pr` (with `head_sha`) for a pull request. |
-| `LUNAR_COMPONENT_TAGS`, `LUNAR_COMPONENT_DOMAIN`, `LUNAR_COMPONENT_OWNER` | Use catalog meta or an input. These three are not compared, so a policy that needs them sets `reuse: false`. |
-| The network, or a secret | Fetch it in a collector and read what it wrote. |
-| The bundle file, or any other file | Read through the `Check`. A read the SDK doesn't see is not compared. |
-| `get_all_values` | Use `get_value` when the merged value is enough. A run that calls `get_all_values` is never reused. |
-| The clock | Nothing records today's date in the Component JSON yet, so a policy whose verdict changes as time passes (an expiry, a maximum age) sets `reuse: false`. |
-| Nothing, but it has a side effect (posting an alert) | Move the side effect out of the policy. A reused run doesn't execute it. Otherwise set `reuse: false`. |
-
-The pull request case, before and after:
-
-```python
-# Not reusable: the Hub doesn't compare the environment.
-in_pr = os.environ.get("LUNAR_COMPONENT_PR", "") not in ("", "0")
-
-# Reusable: the same fact as data. The default keeps the check from going
-# pending on the default branch, where nothing writes .vcs.pr.
-in_pr = c.get_node(".vcs.pr").get_value_or_default(".", None) is not None
-```
-
-### What Else Keeps a Run From Being Reused
-
-These don't make a result wrong, they only cost the saving:
-
-- A check that ends in `error`. Its run is never reused, so handle expected conditions with `skip` or `fail` instead of letting an exception out.
-- A policy image whose `lunar_policy` doesn't report its reads. Build on a current base image.
-
 ## Environment Variables
 
-Policies have access to these environment variables. Only the ones marked as compared are safe for a [reusable policy](#writing-reusable-policies) to base its result on:
+Policies have access to these environment variables:
 
-| Variable | Description | Compared for reuse |
-|----------|-------------|--------------------|
-| `LUNAR_COMPONENT_ID` | Component identifier (e.g., `github.com/acme/api`) | Yes |
-| `LUNAR_COMPONENT_META` | The component's catalog meta, as a JSON object | Yes |
-| `LUNAR_VAR_<NAME>` | Policy inputs (read them with `variable_or_default`) | Yes |
-| `LUNAR_COMPONENT_GIT_SHA` | Git SHA being evaluated | No |
-| `LUNAR_COMPONENT_PR` | PR number (if applicable) | No |
-| `LUNAR_COMPONENT_TAGS`, `LUNAR_COMPONENT_DOMAIN`, `LUNAR_COMPONENT_OWNER` | The component's tags, domain and owner | No |
-| `LUNAR_SECRET_<NAME>` | Secrets (avoid using in policies—prefer collectors) | No |
+| Variable | Description |
+|----------|-------------|
+| `LUNAR_COMPONENT_ID` | Component identifier (e.g., `github.com/acme/api`) |
+| `LUNAR_COMPONENT_GIT_SHA` | Git SHA being evaluated |
+| `LUNAR_COMPONENT_PR` | PR number (if applicable) |
+| `LUNAR_SECRET_<NAME>` | Secrets (avoid using in policies—prefer collectors) |
 
 ## Policy Inputs
 
@@ -1047,8 +990,6 @@ def check_tier1_requirements():
         # Tier 1 must have PagerDuty configured
         c.assert_exists(".pagerduty.policy_id", "Tier 1 services need PagerDuty")
 ```
-
-Tags are not compared for [reuse](#writing-reusable-policies), so a policy written this way sets `reuse: false`. Where the tier can be a catalog meta key or the policy can be applied with `on: [tier1]` instead, it stays reusable.
 
 ## Unit Testing Policies
 
