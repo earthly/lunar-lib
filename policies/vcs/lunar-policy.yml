@@ -26,6 +26,7 @@ landing_page:
 
 policies:
   - name: branch-protection-enabled
+    reuse: false
     description: |
       Requires branch protection rules to be enabled on the default branch.
       Branch protection is the foundation for all other VCS security controls.
@@ -33,6 +34,7 @@ policies:
     keywords: ["branch protection", "vcs security"]
 
   - name: require-pull-request
+    reuse: false
     description: |
       Requires all changes to go through pull requests before merging.
       Prevents direct pushes to protected branches without review.
@@ -40,6 +42,7 @@ policies:
     keywords: ["pull request", "code review", "pr required"]
 
   - name: minimum-approvals
+    reuse: false
     description: |
       Enforces a minimum number of approving reviews before merge (default 1).
       Configurable via the min_approvals input for stricter requirements.
@@ -47,6 +50,7 @@ policies:
     keywords: ["code review", "approvals", "required reviewers"]
 
   - name: require-non-author-approval
+    reuse: false
     description: |
       Opt-in (`require_non_author_approval: "true"`). Merging into the default
       branch must need an approval from someone other than the author. Errors
@@ -56,6 +60,7 @@ policies:
     keywords: ["segregation of duties", "four eyes", "self-approval", "approval rules", "merge request approvals", "code review"]
 
   - name: require-codeowner-review
+    reuse: false
     description: |
       Requires approval from designated code owners defined in CODEOWNERS file.
       Ensures domain experts review changes to critical paths.
@@ -63,6 +68,7 @@ policies:
     keywords: ["codeowners", "code owner review"]
 
   - name: dismiss-stale-reviews
+    reuse: false
     description: |
       Automatically dismisses approvals when new commits are pushed to a PR.
       Prevents merging outdated approvals after significant changes.
@@ -70,6 +76,7 @@ policies:
     keywords: ["stale reviews", "review dismissal"]
 
   - name: require-status-checks
+    reuse: false
     description: |
       Requires CI status checks to pass before merging pull requests.
       Prevents merging code that fails tests or linting.
@@ -77,6 +84,7 @@ policies:
     keywords: ["status checks", "ci checks", "required checks"]
 
   - name: require-branches-up-to-date
+    reuse: false
     description: |
       Requires PR branches to be up-to-date with the base branch before merging.
       Prevents merging stale branches that may have integration issues.
@@ -84,6 +92,7 @@ policies:
     keywords: ["up to date", "branch sync"]
 
   - name: disallow-force-push
+    reuse: false
     description: |
       Prohibits force pushes to protected branches to preserve commit history.
       Force pushes can destroy audit trails and cause data loss.
@@ -91,6 +100,7 @@ policies:
     keywords: ["force push", "git security"]
 
   - name: disallow-branch-deletion
+    reuse: false
     description: |
       Prevents deletion of protected branches (typically main/master).
       Protects against accidental or malicious branch removal.
@@ -98,6 +108,7 @@ policies:
     keywords: ["branch deletion", "protected branches"]
 
   - name: require-linear-history
+    reuse: false
     description: |
       Enforces linear commit history by requiring squash or rebase merges.
       Makes git history cleaner and easier to bisect for debugging.
@@ -105,6 +116,7 @@ policies:
     keywords: ["linear history", "git rebase"]
 
   - name: require-signed-commits
+    reuse: false
     description: |
       Requires all commits to be GPG or SSH signed for authenticity verification.
       Proves commits were made by the claimed author.
@@ -112,6 +124,7 @@ policies:
     keywords: ["signed commits", "gpg signing", "commit verification"]
 
   - name: disallow-bypass-actors
+    reuse: false
     description: |
       Fails when anyone can bypass protection on the default branch: a ruleset
       bypass actor, or (classic protection) admins not enforced or a bypass
@@ -137,6 +150,7 @@ policies:
     keywords: ["release", "merged pull request", "ok-release", "change management"]
 
   - name: require-private
+    reuse: false
     description: |
       Ensures repository visibility is set to private, not public.
       Prevents accidental exposure of proprietary code.
@@ -144,6 +158,7 @@ policies:
     keywords: ["private repository", "visibility"]
 
   - name: require-default-branch
+    reuse: false
     description: |
       Validates the default branch name matches the required name (default "main").
       Helps standardize branch naming across repositories.
@@ -151,6 +166,7 @@ policies:
     keywords: ["default branch", "main branch"]
 
   - name: allowed-merge-strategies
+    reuse: false
     description: |
       Restricts merge strategies to an allowed list (merge, squash, rebase).
       Enforces consistent merge practices across the organization.

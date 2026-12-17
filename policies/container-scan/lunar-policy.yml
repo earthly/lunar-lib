@@ -35,6 +35,7 @@ policies:
     keywords: ["container", "security", "scanning", "compliance", "docker", "image"]
 
   - name: max-severity
+    reuse: false
     description: |
       Ensures no findings at or above the configured severity threshold.
       Configure min_severity to set the threshold (critical, high, medium, low).
@@ -48,6 +49,7 @@ policies:
     keywords: ["container", "threshold", "vulnerabilities", "docker"]
 
   - name: unfixable-reviewed
+    reuse: false
     description: |
       Fails on each finding at or above min_severity that has no fix available and no approved exemption.
     mainPython: unfixable_reviewed.py

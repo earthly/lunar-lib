@@ -103,6 +103,9 @@ SNIPPET_KEYS = {
     # Image, which is why the docstring says to scrape tags, not read the struct.
     "meta",
     "failureText",
+    # `reuse` is newer than SCHEMA_SOURCE: it lands with earthly/lunar#3947
+    # (ENG-2652). A Hub without it drops the key, so the policy just runs.
+    "reuse",
     "image",
     "runs_on",
     "size",

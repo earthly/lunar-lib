@@ -49,6 +49,7 @@ policies:
     keywords: ["DR plan", "required sections", "documentation structure"]
 
   - name: dr-exercise-recent
+    reuse: false
     description: |
       Ensures a DR exercise (tabletop, failover, or full) was conducted within
       the configured threshold (default: 365 days). Checks the most recent
@@ -65,6 +66,7 @@ policies:
     keywords: ["DR exercise", "required sections", "documentation structure"]
 
   - name: pentest-report-recent
+    reuse: false
     description: |
       Ensures the latest penetration-test report is within the configured
       threshold (default: 365 days). Skips components the compliance-docs collector doesn't run on.

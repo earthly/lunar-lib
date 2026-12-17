@@ -124,6 +124,16 @@ policies:
 
 If not specified, policies are associated with the built-in "default" initiative.
 
+#### `reuse`
+
+A Hub with policy result reuse on copies a policy's earlier result instead of running it when the Component JSON values it read are unchanged. That is only correct when the result depends on nothing but values read through the `Check`, the policy's inputs, and the component's ID and catalog meta. Write policies that way:
+
+- For the PR or the commit, read `.vcs.pr` (the `github` and `gitlab` collectors write it, with `head_sha`), not `LUNAR_COMPONENT_PR` or `LUNAR_COMPONENT_GIT_SHA`.
+- Fetch anything from the network in a collector.
+- Prefer `get_value` to `get_all_values`: a run that calls it is never reused.
+
+Set `reuse: false` on the policy in `lunar-policy.yml` (default `true`) when that isn't possible: the result depends on the clock or on `LUNAR_COMPONENT_TAGS`, `LUNAR_COMPONENT_DOMAIN` or `LUNAR_COMPONENT_OWNER`, the policy has a side effect, or it imports a shared module that does any of this, such as `rerun_hint.py`.
+
 #### `include` and `exclude`
 
 When importing a policy plugin that defines multiple sub-policies, selectively enable or disable specific checks:

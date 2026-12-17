@@ -35,6 +35,7 @@ policies:
     keywords: ["sast", "security", "scanning", "compliance", "code"]
 
   - name: scan-coverage
+    reuse: false
     description: |
       Fails unless the latest SAST scan of this commit completed and covered
       every in-scope file. Reads .sast.scan, which the semgrep collector's auto writes.
@@ -42,6 +43,7 @@ policies:
     keywords: ["sast", "coverage", "scan evidence", "compliance", "code"]
 
   - name: scan-findings
+    reuse: false
     description: |
       Fails on findings at or above min_severity in the files the latest scan
       analyzed, or when that scan failed. Pair with scan-coverage.
