@@ -22,28 +22,41 @@ fi
 
 cd "$(dirname "$0")/.."
 
-# No `grep -r --include` — BusyBox grep (the base plugin image) has neither.
-# `|| true` because grep's no-match exit 1 propagates through `find -exec {} +`
-# and pipefail, so `set -e` would kill the script here and the check below
-# could never explain why (per Fry on #316).
+# One awk pass over whole instructions: `\` continuations are joined, and only
+# lines whose instruction is SAVE IMAGE count. Every pushing SAVE IMAGE must be
+# exactly `SAVE IMAGE --push earthly/lunar-lib:<name>-$VERSION`; anything else
+# is reported as "bad" so no image drops out of the list. BusyBox awk and find
+# (the base plugin image) both handle this.
 # shellcheck disable=SC2016  # $VERSION is literal Earthfile text, not an expansion
-refs=$(find . -name Earthfile -type f -exec \
-         grep -hoE 'SAVE IMAGE --push earthly/lunar-lib:[a-z0-9-]+-\$VERSION' {} + \
-       | sed 's|^SAVE IMAGE --push ||' | sort -u || true)
+scan=$(find . -name Earthfile -type f -exec awk '
+  FNR == 1 { buf = "" }
+  {
+    line = $0
+    sub(/\r$/, "", line)
+    if (buf == "") start = FNR
+    if (line ~ /\\[ \t]*$/) { sub(/\\[ \t]*$/, " ", line); buf = buf line; next }
+    s = buf line
+    buf = ""
+    sub(/^[ \t]+/, "", s)
+    if (s !~ /^SAVE[ \t]+IMAGE([ \t]|$)/ || s !~ /--push/) next
+    if (s ~ /^SAVE IMAGE --push earthly\/lunar-lib:[a-z0-9-]+-\$VERSION[ \t]*$/) {
+      sub(/^SAVE IMAGE --push /, "", s)
+      sub(/[ \t]+$/, "", s)
+      print "ref " s
+    } else {
+      print "bad " FILENAME ":" start ": " s
+    }
+  }' {} +)
 
-if [ -z "$refs" ]; then
-  echo "no 'SAVE IMAGE --push earthly/lunar-lib:<name>-\$VERSION' lines in any Earthfile — has the format changed?" >&2
+bad=$(printf '%s\n' "$scan" | sed -n 's/^bad //p')
+if [ -n "$bad" ]; then
+  printf "SAVE IMAGE --push instructions not in the form 'SAVE IMAGE --push earthly/lunar-lib:<name>-\$VERSION':\n%s\n" "$bad" >&2
   exit 1
 fi
 
-# Every pushing SAVE IMAGE line, however it is spaced, must match the exact
-# form above; otherwise its image would be missing from the list.
-# shellcheck disable=SC2016
-odd=$(find . -name Earthfile -type f -exec \
-        grep -HnE 'SAVE[[:space:]]+IMAGE.*--push' {} + \
-      | grep -vE ':[[:space:]]*SAVE IMAGE --push earthly/lunar-lib:[a-z0-9-]+-\$VERSION[[:space:]]*$' || true)
-if [ -n "$odd" ]; then
-  printf "SAVE IMAGE --push lines not in the form 'SAVE IMAGE --push earthly/lunar-lib:<name>-\$VERSION':\n%s\n" "$odd" >&2
+refs=$(printf '%s\n' "$scan" | sed -n 's/^ref //p' | sort -u)
+if [ -z "$refs" ]; then
+  echo "no 'SAVE IMAGE --push earthly/lunar-lib:<name>-\$VERSION' lines in any Earthfile — has the format changed?" >&2
   exit 1
 fi
 
