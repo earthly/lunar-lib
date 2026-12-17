@@ -31,6 +31,7 @@ policies:
     keywords: ["code-quality", "sonarqube", "scanning", "quality-gate", "testing"]
 
   - name: passing
+    reuse: false
     description: |
       Verifies the scanner's overall pass/fail signal is green. Reads the
       tool-agnostic `.code_quality.passing` field, derived from the scanner's
@@ -39,6 +40,7 @@ policies:
     keywords: ["code-quality", "quality-gate", "sonarqube", "pass-fail"]
 
   - name: min-coverage
+    reuse: false
     description: |
       Ensures line-coverage percentage meets a configurable minimum. Reads
       `.code_quality.coverage_percentage`. Fails if the field is missing.
@@ -46,6 +48,7 @@ policies:
     keywords: ["code-quality", "coverage", "line-coverage", "testing"]
 
   - name: max-duplication
+    reuse: false
     description: |
       Ensures duplicated-lines percentage stays under a configurable maximum.
       Reads `.code_quality.duplication_percentage`.
@@ -53,6 +56,7 @@ policies:
     keywords: ["code-quality", "duplication", "maintainability", "copy-paste"]
 
   - name: max-severity
+    reuse: false
     description: |
       Ensures no code-quality issues at or above the configured severity
       threshold. Configure `min_severity` to set the threshold (critical,
@@ -61,6 +65,7 @@ policies:
     keywords: ["code-quality", "critical", "high", "issues", "severity"]
 
   - name: max-total
+    reuse: false
     description: |
       Ensures total code-quality issues are under a configurable threshold.
     mainPython: max_total.py

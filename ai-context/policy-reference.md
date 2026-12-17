@@ -124,6 +124,21 @@ policies:
 
 If not specified, policies are associated with the built-in "default" initiative.
 
+#### `reuse`
+
+A Hub with policy result reuse on does not run a policy again when the Component JSON values it read are unchanged: it copies the earlier result. That is only correct when the result depends on nothing but that data and the policy's inputs.
+
+Set `reuse: false` in `lunar-policy.yml` on a policy that also reads the clock, an environment variable other than its inputs (`LUNAR_COMPONENT_PR`, `LUNAR_COMPONENT_GIT_SHA`, ...) or the network, or that has a side effect:
+
+```yaml
+policies:
+  - name: report-is-recent
+    reuse: false
+    mainPython: ./report-is-recent.py
+```
+
+This includes a policy that imports a shared module doing any of those, such as `rerun_hint.py`. The default is `true`.
+
 #### `include` and `exclude`
 
 When importing a policy plugin that defines multiple sub-policies, selectively enable or disable specific checks:

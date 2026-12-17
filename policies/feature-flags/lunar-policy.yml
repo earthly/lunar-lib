@@ -22,6 +22,7 @@ landing_page:
 
 policies:
   - name: feature-flags-age
+    reuse: false
     description: |
       Detects feature flags that have existed longer than a configurable threshold.
       Feature flags should be temporary and removed once a feature is fully rolled out.
