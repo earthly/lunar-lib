@@ -28,8 +28,9 @@ class _OverBudget(BaseException):
     """Raised in a timed run that uses up its CPU time budget."""
 
 
-def _cpu_seconds(run, value, budget=None):
-    """The CPU time run(value) takes, or infinity when it is stopped after `budget` seconds of CPU time."""
+def _cpu_seconds(run, value, budget=None, repeat=1):
+    """The CPU time `repeat` runs of run(value) take, or infinity when they are stopped after `budget`
+    seconds of CPU time."""
     def stop(signum, frame):
         raise _OverBudget
 
@@ -39,7 +40,8 @@ def _cpu_seconds(run, value, budget=None):
         try:
             if budget:
                 signal.setitimer(signal.ITIMER_PROF, budget)
-            run(value)
+            for _ in range(repeat):
+                run(value)
         finally:
             if budget:
                 signal.setitimer(signal.ITIMER_PROF, 0)
@@ -52,7 +54,11 @@ def _cpu_seconds(run, value, budget=None):
 
 
 def assert_linear(test, run, make, n, times=8):
-    """Assert that run(make(n * times)) takes under 2 * times as long as run(make(n)), plus 10 ms.
+    """Assert that run(make(n * times)) takes under twice as long as `times` runs of run(make(n)), plus 10 ms.
+
+    The smaller input is timed over `times` runs, so both readings cover about the same work when
+    the scan is linear. Timed once, a short run can read as almost no CPU time on a shared CI
+    machine, and the larger run is then held to the 10 ms alone.
 
     Times are CPU time, the fastest of interleaved runs, so a slow or busy machine slows both sizes
     alike; a quadratic scan makes the larger input take about `times` times too long. A larger run
@@ -61,14 +67,15 @@ def assert_linear(test, run, make, n, times=8):
     small_text, large_text = make(n), make(n * times)
     small = large = math.inf
     for _ in range(3):
-        small = min(small, _cpu_seconds(run, small_text))
-        budget = 4 * times * small + 1
+        small = min(small, _cpu_seconds(run, small_text, repeat=times))
+        budget = 4 * small + 1
         large = min(large, _cpu_seconds(run, large_text, budget))
         if large == math.inf:
-            test.fail(f"{small:.4f}s for n={n}, and over {budget:.1f}s for {times} times that: "
-                      f"{ascii(large_text[:40])}")
-    if large >= 2 * times * small + 0.01:
-        test.fail(f"{small:.4f}s for n={n}, {large:.4f}s for {times} times that: {ascii(large_text[:40])}")
+            test.fail(f"{small:.4f}s for {times} runs of n={n}, and over {budget:.1f}s for one run of "
+                      f"{times} times that: {ascii(large_text[:40])}")
+    if large >= 2 * small + 0.01:
+        test.fail(f"{small:.4f}s for {times} runs of n={n}, {large:.4f}s for one run of {times} times that: "
+                  f"{ascii(large_text[:40])}")
 
 
 def write(root, path, text):
