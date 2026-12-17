@@ -1,0 +1,20 @@
+name: Setup Earthly
+description: Installs a pinned earthly binary and puts it on PATH.
+runs:
+  using: composite
+  steps:
+    - name: Install earthly
+      shell: bash
+      env:
+        # Bump both together: the sha256 is of earthly-linux-amd64 for this release.
+        EARTHLY_VERSION: v0.8.16
+        EARTHLY_SHA256: 3ef3163c81bdd10e28ab31cd96e35c1856d97478c8ce7f20954b8bea7a598404
+      run: |-
+        dir="$RUNNER_TEMP/earthly-bin"
+        mkdir -p "$dir"
+        curl -fsSL --retry 3 -o "$dir/earthly" \
+          "https://github.com/earthly/earthly/releases/download/$EARTHLY_VERSION/earthly-linux-amd64"
+        echo "$EARTHLY_SHA256  $dir/earthly" | sha256sum -c -
+        chmod +x "$dir/earthly"
+        echo "$dir" >> "$GITHUB_PATH"
+        "$dir/earthly" --version

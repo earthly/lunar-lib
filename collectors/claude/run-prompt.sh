@@ -19,11 +19,14 @@ validateRequiredEnv "ANTHROPIC_API_KEY"
 # https://linear.app/earthly-technologies/issue/ENG-163/dollarshell-is-incorrect-in-snippet-runs
 unset SHELL
 
+# Ignore the scanned repo's .claude/ settings and .mcp.json: they can run hooks, set env and start MCP servers.
+CLAUDE_FLAGS=(--setting-sources user --strict-mcp-config)
+
 # Check if no JSON schema is provided, then run without schema enforcement
 if [ -z "${LUNAR_VAR_JSONSCHEMA}" ]; then
     prompt="$LUNAR_VAR_PROMPT"
     echo "Running claude with prompt (no-schema enforcement): $prompt" >&2
-    ~/.local/bin/claude -p "$prompt"  | lunar collect -j "$LUNAR_VAR_PATH" -
+    ~/.local/bin/claude "${CLAUDE_FLAGS[@]}" -p "$prompt"  | lunar collect -j "$LUNAR_VAR_PATH" -
     exit 0
 fi
 
@@ -31,7 +34,7 @@ fi
 # Instead, we need to pass the schema requirements in the prompt
 prompt="$LUNAR_VAR_PROMPT. If the following json schema is correct, return a response whose field 'result' that adheres to it, and only the json document: $LUNAR_VAR_JSONSCHEMA. If the schema is invalid or any other error occurs return a json object with a single field 'error' containing the description of the error, as well as the details of the underlying failing command (stderr and stdout), so it is possible to reproduce the error locally. Make sure JSON document always contain a 'result' or an 'error' field. Don't include any comment related to the reasoning involved or any other matter"
 echo "Running claude with prompt (schema enforcement): $prompt" >&2
-response=$(~/.local/bin/claude -p "$prompt")
+response=$(~/.local/bin/claude "${CLAUDE_FLAGS[@]}" -p "$prompt")
 echo "Claude response: $response" >&2
 
 # This code checks if the first line of the "response" variable contains triple backticks (```), 

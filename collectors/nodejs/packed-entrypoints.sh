@@ -81,6 +81,30 @@ record_error() {
     exit 0
 }
 
+# How the pack ended, from an agent that sets LUNAR_CI_COMMAND_EXIT_CODE (Lunar
+# v5.4.0 and earlier don't). PACK_EXIT_CODE stays empty when it is unset or not an
+# exit status, and the fresh-directory rule is then all that catches a failed pack.
+PACK_EXIT_CODE="" PACK_EXIT_SIGNAL=""
+read_exit_status() {
+    # Digits spelled out: in some locales [0-9] also matches other scripts' digits.
+    local code=${LUNAR_CI_COMMAND_EXIT_CODE:-} signal=${LUNAR_CI_COMMAND_EXIT_SIGNAL:-}
+    if [[ $code =~ ^(0|[123456789][0123456789]{0,2})$ ]] && ((code <= 255)); then
+        PACK_EXIT_CODE=$code
+        if [[ $signal =~ ^[123456789][0123456789]?$ ]] && ((code == 128 + signal)); then PACK_EXIT_SIGNAL=$signal; fi
+    elif [[ -n $code ]]; then
+        echo "LUNAR_CI_COMMAND_EXIT_CODE is not an exit status, so the pack's result is unknown: $(json_str "$code")" >&2
+    fi
+}
+
+# stop_if_pack_failed: when the agent saw the pack fail, record that and stop
+# without reading the directory, where an archive from an earlier pack may remain.
+stop_if_pack_failed() {
+    read_exit_status
+    if [[ -n $PACK_EXIT_CODE && $PACK_EXIT_CODE != 0 ]]; then
+        record_error "" "$PACK_TOOL pack failed (exit $PACK_EXIT_CODE${PACK_EXIT_SIGNAL:+, killed by signal $PACK_EXIT_SIGNAL})"
+    fi
+}
+
 # The package manager runs on Node.js, which then usually sits next to it. The
 # standalone pnpm executable brings its own and leaves none on PATH.
 find_node() {
@@ -101,6 +125,9 @@ inspect_dir() {
     shopt -s nullglob
     archives=("$dir"/*.tgz)
     shopt -u nullglob
+    if ((${#archives[@]} == 0)) && [[ $PACK_EXIT_CODE == 0 ]]; then
+        record_error "" "$PACK_TOOL pack succeeded but left no .tgz archive in $shown. Point pack_destination at the directory $PACK_TOOL packs into."
+    fi
     if ((${#archives[@]} == 0)); then
         record_error "" "No .tgz archive in $shown after $PACK_TOOL pack. $PACK_TOOL may have failed, or it writes its archive somewhere other than pack_destination."
     fi

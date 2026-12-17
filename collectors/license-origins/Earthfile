@@ -2,7 +2,7 @@ VERSION 0.8
 
 image:
     # Use Debian variant for glibc compatibility (required by Node.js binaries)
-    ARG SCRIPTS_VERSION=1.1.22-debian
+    ARG SCRIPTS_VERSION=1.1.26-debian
     FROM earthly/lunar-scripts:$SCRIPTS_VERSION
 
     # apt-get upgrade: pull in the OS security fixes Debian has published for the
@@ -23,7 +23,7 @@ image:
 
     # Install Go
     # renovate: datasource=golang-version depName=golang
-    ARG GO_VERSION=1.27.4
+    ARG GO_VERSION=1.27.5
     RUN wget -q "https://go.dev/dl/go${GO_VERSION}.linux-${TARGETARCH}.tar.gz" && \
         tar -C /usr/local -xzf "go${GO_VERSION}.linux-${TARGETARCH}.tar.gz" && \
         rm "go${GO_VERSION}.linux-${TARGETARCH}.tar.gz"
