@@ -41,7 +41,7 @@ Before running a release, verify:
 | Working tree is clean | `git status --porcelain` → empty |
 | HEAD is what you want to release | `git log --oneline -5` — confirm the latest commits are what the human expects |
 | No existing branch/tag for this version | `git tag -l vX.Y.Z`, `git branch -a \| grep vX.Y.Z`, and `git ls-remote --refs origin \| grep vX.Y.Z` → all empty |
-| CI is green on main | `gh pr checks` or check the latest workflow run on main |
+| CI is green on main | `gh pr checks` or check the latest workflow run on main. A failed `retag-main` alone doesn't block a release if `record pushed images for CVE scan` passed |
 
 ### Version numbering
 
