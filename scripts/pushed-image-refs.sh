@@ -36,4 +36,15 @@ if [ -z "$refs" ]; then
   exit 1
 fi
 
+# Every pushing SAVE IMAGE line, however it is spaced, must match the exact
+# form above; otherwise its image would be missing from the list.
+# shellcheck disable=SC2016
+odd=$(find . -name Earthfile -type f -exec \
+        grep -HnE 'SAVE[[:space:]]+IMAGE.*--push' {} + \
+      | grep -vE ':[[:space:]]*SAVE IMAGE --push earthly/lunar-lib:[a-z0-9-]+-\$VERSION[[:space:]]*$' || true)
+if [ -n "$odd" ]; then
+  printf "SAVE IMAGE --push lines not in the form 'SAVE IMAGE --push earthly/lunar-lib:<name>-\$VERSION':\n%s\n" "$odd" >&2
+  exit 1
+fi
+
 echo "${refs//\$VERSION/$tag}"
