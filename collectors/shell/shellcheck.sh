@@ -36,12 +36,14 @@ if [[ -z "$sc_output" ]] || [[ "$sc_output" == "[]" ]]; then
     sc_output="[]"
 fi
 
-# Count findings by severity and build normalized warnings
-results=$(python3 - "$sc_output" <<'PY'
+# Count findings by severity and build normalized warnings.
+# Findings go on stdin: argv strings are capped at 128 KiB.
+parse_findings=$(cat <<'PY'
 import json
 import sys
 
-raw = sys.argv[1] if len(sys.argv) > 1 else "[]"
+# File names may not be valid UTF-8; don't fail on them.
+raw = sys.stdin.buffer.read().decode("utf-8", "surrogateescape") or "[]"
 try:
     findings = json.loads(raw)
 except (json.JSONDecodeError, TypeError):
@@ -86,6 +88,7 @@ result = {
 print(json.dumps(result))
 PY
 )
+results=$(printf '%s' "$sc_output" | python3 -c "$parse_findings")
 
 files_checked=${#scripts[@]}
 passed=$(echo "$results" | jq -r '.passed')
