@@ -45,8 +45,9 @@ class _OverBudget(BaseException):
     """Raised in a timed run that uses up its CPU time budget."""
 
 
-def _cpu_seconds(run, value, budget=None):
-    """The CPU time run(value) takes, or infinity when it is stopped after `budget` seconds of CPU time."""
+def _cpu_seconds(run, value, budget=None, repeat=1):
+    """The CPU time `repeat` runs of run(value) take, or infinity when they are stopped after `budget`
+    seconds of CPU time."""
     def stop(signum, frame):
         raise _OverBudget
 
@@ -56,7 +57,8 @@ def _cpu_seconds(run, value, budget=None):
         try:
             if budget:
                 signal.setitimer(signal.ITIMER_PROF, budget)
-            run(value)
+            for _ in range(repeat):
+                run(value)
         finally:
             if budget:
                 signal.setitimer(signal.ITIMER_PROF, 0)
@@ -69,8 +71,12 @@ def _cpu_seconds(run, value, budget=None):
 
 
 def assert_scales(test, run, small, large, growth):
-    """Assert that run(large) takes under 2 * growth times as long as run(small), plus 10 ms, where
-    `large` is `growth` times the size of `small`.
+    """Assert that run(large) takes under twice as long as `growth` runs of run(small), plus 10 ms,
+    where `large` is `growth` times the size of `small`.
+
+    The smaller input is timed over `growth` runs, so both readings cover about the same work when
+    the step scales as expected. Timed once, a short run can read as almost no CPU time on a shared
+    CI machine, and the larger run is then held to the 10 ms alone.
 
     Times are CPU time, the fastest of interleaved runs, so a slow or busy machine slows both sizes
     alike; a quadratic step makes the larger input take about `growth` times too long. A larger run
@@ -78,13 +84,15 @@ def assert_scales(test, run, small, large, growth):
     """
     small_time = large_time = math.inf
     for _ in range(3):
-        small_time = min(small_time, _cpu_seconds(run, small))
-        budget = 4 * growth * small_time + 1
+        small_time = min(small_time, _cpu_seconds(run, small, repeat=growth))
+        budget = 4 * small_time + 1
         large_time = min(large_time, _cpu_seconds(run, large, budget))
         if large_time == math.inf:
-            test.fail(f"{small_time:.4f}s, and over {budget:.1f}s for {growth} times the input")
-    if large_time >= 2 * growth * small_time + 0.01:
-        test.fail(f"{small_time:.4f}s, then {large_time:.4f}s for {growth} times the input")
+            test.fail(f"{small_time:.4f}s for {growth} runs, and over {budget:.1f}s for one run of "
+                      f"{growth} times the input")
+    if large_time >= 2 * small_time + 0.01:
+        test.fail(f"{small_time:.4f}s for {growth} runs, then {large_time:.4f}s for one run of "
+                  f"{growth} times the input")
 
 
 @contextlib.contextmanager
