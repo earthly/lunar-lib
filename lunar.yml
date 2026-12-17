@@ -1,6 +1,7 @@
 domain: engineering.lunar.public
 codeowners:
   - me-bender
+compliance: [soc2]
 
 description: Open-source Lunar catalogers, collectors, and policies
 tags: [soc2]
