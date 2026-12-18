@@ -24,10 +24,11 @@ cd "$(dirname "$0")/.."
 
 # One awk pass over whole instructions, read as Earthly reads them: blank and
 # comment lines are skipped, a line ending in an odd number of `\` continues
-# onto the next, and whitespace is collapsed. Every pushing SAVE IMAGE must be
-# exactly `SAVE IMAGE --push earthly/lunar-lib:<name>-$VERSION`. Anything else,
-# a SAVE IMAGE inside another instruction, or a `\` at the end of a file is
-# reported as "bad", so no image drops out of the list unnoticed. BusyBox awk
+# onto the next, and whitespace is collapsed. Every SAVE IMAGE must be exactly
+# `SAVE IMAGE --push earthly/lunar-lib:<name>-$VERSION`, or `SAVE IMAGE <name>`
+# with no flags for an image that isn't pushed. Any other SAVE IMAGE, one inside
+# another instruction, a carriage return mid-line, or a `\` at the end of a file
+# is reported as "bad", so no image drops out of the list unnoticed. BusyBox awk
 # and find (the base plugin image) both handle this.
 # shellcheck disable=SC2016  # $VERSION is literal Earthfile text, not an expansion
 scan=$(find . -name Earthfile -type f -exec awk '
@@ -39,9 +40,10 @@ scan=$(find . -name Earthfile -type f -exec awk '
   {
     line = $0
     sub(/\r$/, "", line)
+    if (line ~ /\r/) { print "bad " FILENAME ":" FNR ": carriage return inside the line"; next }
     if (line ~ /^[ \t]*(#|$)/) next
     if (buf == "") start = FNR
-    else if (line ~ /^[ \t]*SAVE[ \t]+IMAGE/) hidden = FNR
+    else if (line ~ /^[ \t]*SAVE[ \t]*IMAGE/) hidden = FNR
     t = line
     sub(/[ \t]+$/, "", t)
     if (match(t, /\\+$/) && RLENGTH % 2) { sub(/\\[ \t]*$/, "", line); buf = buf line; next }
@@ -51,17 +53,16 @@ scan=$(find . -name Earthfile -type f -exec awk '
     gsub(/[ \t]+/, " ", s)
     sub(/^ /, "", s)
     sub(/ $/, "", s)
-    if (s !~ /--push/) next
     if (h) print "bad " FILENAME ":" h ": SAVE IMAGE inside the instruction continued from line " start ": " s
-    else if (s !~ /^SAVE IMAGE( |$)/) next
+    else if (s !~ /^SAVE ?IMAGE/) next
     else if (s ~ /^SAVE IMAGE --push earthly\/lunar-lib:[a-z0-9-]+-\$VERSION$/) print "ref " substr(s, 19)
-    else print "bad " FILENAME ":" start ": " s
+    else if (s !~ /^SAVE IMAGE [^ -][^ ]*$/) print "bad " FILENAME ":" start ": " s
   }
   END { flush() }' {} +)
 
 bad=$(printf '%s\n' "$scan" | sed -n 's/^bad //p')
 if [ -n "$bad" ]; then
-  printf "Earthfile instructions this script can't read (each pushing SAVE IMAGE must be 'SAVE IMAGE --push earthly/lunar-lib:<name>-\$VERSION'):\n%s\n" "$bad" >&2
+  printf "Earthfile instructions this script can't read (each SAVE IMAGE must be 'SAVE IMAGE --push earthly/lunar-lib:<name>-\$VERSION', or 'SAVE IMAGE <name>' with no flags):\n%s\n" "$bad" >&2
   exit 1
 fi
 
