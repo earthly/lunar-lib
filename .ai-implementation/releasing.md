@@ -41,7 +41,7 @@ Before running a release, verify:
 | Working tree is clean | `git status --porcelain` → empty |
 | HEAD is what you want to release | `git log --oneline -5` — confirm the latest commits are what the human expects |
 | No existing branch/tag for this version | `git tag -l vX.Y.Z`, `git branch -a \| grep vX.Y.Z`, and `git ls-remote --refs origin \| grep vX.Y.Z` → all empty |
-| CI is green on main | `gh pr checks` or check the latest workflow run on main |
+| CI is green on main | `gh pr checks` or check the latest workflow run on main. A failed `retag-main` alone doesn't block a release if `record pushed images for CVE scan` passed |
 
 ### Version numbering
 
@@ -262,7 +262,9 @@ For release branches, the `build-and-push` job:
 4. Earthly builds every `+image` target listed in the root `Earthfile` `+all` target, passing `VERSION` as a build arg
 5. Each plugin's Earthfile uses `SAVE IMAGE --push earthly/lunar-lib:{name}-$VERSION`
 
-On `main` branch only, CI also pushes images tagged with the short git SHA (first 8 chars).
+On `main`, `build-and-push` runs `+all` once with `--VERSION` set to the short git SHA (first 8 chars), so it pushes `{name}-<sha>` images. The `retag-main` job then points each `{name}-main` tag at the same manifest with `docker buildx imagetools create`, so the two tags share a digest. Before retagging it checks that `main` still points at that commit, and skips with a notice if not (a newer push or a force-push). A newer main run cancels it mid-retag. If some retags fail, the job lists them. Those `-main` tags keep pointing at their earlier image (usually the previous main commit's) until a later run retags them. A tag reported failed after a timeout may still have moved. `record pushed images for CVE scan` records the `{name}-<sha>` refs and doesn't wait for `retag-main`.
+
+If `retag-main` fails, re-run it only while `main` still points at that commit. A re-run of an older main run joins the same concurrency group and can cancel a newer main run that is still in progress, CVE record included.
 
 ### Required secrets (configured in GitHub repo settings)
 
