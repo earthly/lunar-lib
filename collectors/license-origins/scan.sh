@@ -6,6 +6,7 @@ COLLECTOR_VERSION="0.1.0"
 
 echo "Running license-origins scan collector v${COLLECTOR_VERSION}" >&2
 
+# shellcheck disable=SC1091
 source "$SCRIPT_DIR/countries.sh"
 
 # --- Configuration from inputs ---
@@ -45,6 +46,7 @@ init_cache_table() {
   }
 }
 
+# shellcheck disable=SC2001
 cache_lookup() {
   local purl="$1"
   psql_cmd -c "
@@ -58,6 +60,7 @@ cache_lookup() {
   "
 }
 
+# shellcheck disable=SC2001
 cache_store() {
   local purl="$1"
   local countries_pg="$2"
@@ -178,19 +181,23 @@ fetch_python_deps() {
 
   local target_dir=".python-packages-scan"
   echo "Fetching Python dependencies (pip install)..." >&2
-  "$python_cmd" -m pip install --quiet --upgrade pip >/dev/null 2>&1 || true
 
-  if [[ -f "requirements.txt" ]]; then
-    "$python_cmd" -m pip install --quiet --target "$target_dir" -r requirements.txt >/dev/null 2>&1 || {
-      echo "Warning: pip install failed; Python license scanning may be incomplete" >&2
-      return
-    }
-  elif [[ -f "pyproject.toml" ]]; then
-    "$python_cmd" -m pip install --quiet --target "$target_dir" . >/dev/null 2>&1 || {
-      echo "Warning: pip install from pyproject.toml failed; Python license scanning may be incomplete" >&2
-      return
-    }
+  # This runs on pull requests, so pip must never build or import the
+  # checkout's code: it gets only named requirements, read statically, as
+  # wheels, from an empty directory, with the checkout off sys.path.
+  local pip_dir target="$PWD/$target_dir"
+  pip_dir=$(mktemp -d)
+  "$python_cmd" -I "$SCRIPT_DIR/python-deps.py" > "$pip_dir/requirements.txt" || true
+  if [[ ! -s "$pip_dir/requirements.txt" ]]; then
+    echo "No named Python requirements found; skipping Python license scan" >&2
+    return
   fi
+  rm -rf -- "$target"
+  (cd "$pip_dir" && "$python_cmd" -I -m pip install --quiet --upgrade pip >/dev/null 2>&1) || true
+  (cd "$pip_dir" && "$python_cmd" -I -m pip install --quiet --only-binary=:all: --target "$target" -r requirements.txt >/dev/null 2>&1) || {
+    echo "Warning: pip install failed; Python license scanning may be incomplete" >&2
+    return
+  }
 
   if [ -d "$target_dir" ]; then
     LICENSE_SEARCH_DIRS+=("$target_dir")
@@ -241,6 +248,7 @@ scan_file_for_countries() {
     local matching_line
     # Use word-boundary matching to avoid substrings (e.g. "Oman" in "Roman")
     local pattern
+    # shellcheck disable=SC2001,SC2016
     pattern=$(echo "$country" | sed 's/[.[\*^$()+?{|]/\\&/g')
     matching_line=$(echo "$content" | grep -i -m 1 -w "$pattern" 2>/dev/null || true)
     if [ -n "$matching_line" ]; then

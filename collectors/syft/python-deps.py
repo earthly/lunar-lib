@@ -1,0 +1,103 @@
+"""Print the project's Python requirements, one plain `name[extras] spec; marker`
+per line, read statically from requirements.txt or else pyproject.toml.
+
+These collectors run on pull requests, so pip must never build or import code
+from the checkout. Only named requirements reach pip: URLs, local paths and pip
+options are dropped, and nested -r files must stay inside the checkout.
+"""
+import os
+import sys
+
+try:
+    from pip._vendor.packaging.requirements import InvalidRequirement, Requirement
+except ImportError:
+    sys.exit("Warning: pip isn't installed; skipping Python dependencies")
+
+try:
+    import tomllib
+except ImportError:  # Python < 3.11
+    from pip._vendor import tomli as tomllib
+
+
+def inside(path, root):
+    real = os.path.realpath(path)
+    return real if real.startswith(root + os.sep) and os.path.isfile(real) else None
+
+
+ARCHIVES = (".whl", ".zip", ".tar", ".tar.gz", ".tgz", ".tar.bz2", ".tbz", ".tar.xz", ".txz", ".tlz", ".tar.lz", ".tar.lzma")
+
+
+def plain(text):
+    try:
+        req = Requirement(text.strip())
+    except InvalidRequirement:
+        return None
+    # A bare file name such as foo-1.0.tar.gz is a local archive to pip.
+    return None if req.url or req.name.lower().endswith(ARCHIVES) else str(req)
+
+
+def from_requirements(path, root, seen):
+    real = inside(path, root)
+    if not real or real in seen:
+        return
+    seen.add(real)
+    with open(real, encoding="utf-8", errors="replace") as f:
+        lines = f.read().replace("\\\n", "").splitlines()
+    for line in lines:
+        line = line.split(" #", 1)[0].split("\t#", 1)[0].strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("-"):
+            for flag in ("--requirement", "-r"):
+                if line.startswith(flag):
+                    nested = line[len(flag):].lstrip(" \t=")
+                    yield from from_requirements(os.path.join(os.path.dirname(real), nested), root, seen)
+                    break
+            continue
+        # Per-requirement options such as --hash.
+        req = plain(line.split(" --", 1)[0])
+        if req:
+            yield req
+
+
+def from_pyproject(path, root):
+    real = inside(path, root)
+    if not real:
+        return
+    with open(real, "rb") as f:
+        data = tomllib.load(f)
+    project = data.get("project")
+    deps = project.get("dependencies") if isinstance(project, dict) else None
+    for dep in deps if isinstance(deps, list) else []:
+        req = plain(dep) if isinstance(dep, str) else None
+        if req:
+            yield req
+    tool = data.get("tool")
+    poetry = tool.get("poetry") if isinstance(tool, dict) else None
+    deps = poetry.get("dependencies") if isinstance(poetry, dict) else None
+    # Names only: Poetry's ^ and ~ constraints aren't PEP 440. Path, git and
+    # URL dependencies aren't on the index, so a name lookup would be wrong.
+    for name, spec in deps.items() if isinstance(deps, dict) else ():
+        local = isinstance(spec, dict) and spec.keys() & {"path", "git", "url", "file"}
+        req = plain(name) if name.lower() != "python" and not local else None
+        if req:
+            yield req
+
+
+def main():
+    root = os.path.realpath(".")
+    try:
+        if os.path.isfile("requirements.txt"):
+            reqs = list(from_requirements("requirements.txt", root, set()))
+        elif os.path.isfile("pyproject.toml"):
+            reqs = list(from_pyproject("pyproject.toml", root))
+        else:
+            reqs = []
+    except Exception as e:
+        print(f"Warning: could not read Python requirements ({type(e).__name__}: {e})", file=sys.stderr)
+        return
+    for req in dict.fromkeys(reqs):
+        print(req)
+
+
+main()

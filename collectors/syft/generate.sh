@@ -19,6 +19,7 @@ export SYFT_JAVASCRIPT_SEARCH_REMOTE_LICENSES="${SYFT_JAVASCRIPT_SEARCH_REMOTE_L
 
 # For Python projects: install deps to temp dir for license metadata detection
 # (No cleanup needed — code collectors run in a disposable container)
+PLUGIN_DIR="${LUNAR_PLUGIN_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd)}"
 python_packages_dir=""
 if command -v python3 >/dev/null 2>&1 || command -v python >/dev/null 2>&1; then
   PYTHON_CMD=$(command -v python3 2>/dev/null || command -v python 2>/dev/null)
@@ -27,14 +28,17 @@ if command -v python3 >/dev/null 2>&1 || command -v python >/dev/null 2>&1; then
     python_packages_dir=".python-packages-sbom"
     echo "Detected Python project; installing packages for license detection..." >&2
 
-    if [[ -f "requirements.txt" ]]; then
-      "$PYTHON_CMD" -m pip install --quiet --upgrade pip >/dev/null 2>&1 || true
-      "$PYTHON_CMD" -m pip install --quiet --target "$python_packages_dir" -r requirements.txt >/dev/null 2>&1 || \
+    # This runs on pull requests, so pip must never build or import the
+    # checkout's code: it gets only named requirements, read statically, as
+    # wheels, from an empty directory, with the checkout off sys.path.
+    pip_dir=$(mktemp -d)
+    "$PYTHON_CMD" -I "$PLUGIN_DIR/python-deps.py" > "$pip_dir/requirements.txt" || true
+    if [[ -s "$pip_dir/requirements.txt" ]]; then
+      target="$PWD/$python_packages_dir"
+      rm -rf -- "$target"
+      (cd "$pip_dir" && "$PYTHON_CMD" -I -m pip install --quiet --upgrade pip >/dev/null 2>&1) || true
+      (cd "$pip_dir" && "$PYTHON_CMD" -I -m pip install --quiet --only-binary=:all: --target "$target" -r requirements.txt >/dev/null 2>&1) || \
         echo "Warning: Some Python packages failed to install; license detection may be incomplete" >&2
-    elif [[ -f "pyproject.toml" ]]; then
-      "$PYTHON_CMD" -m pip install --quiet --upgrade pip >/dev/null 2>&1 || true
-      "$PYTHON_CMD" -m pip install --quiet --target "$python_packages_dir" . >/dev/null 2>&1 || \
-        echo "Warning: Installation from pyproject.toml failed; license detection may be incomplete" >&2
     fi
   fi
 fi
@@ -46,7 +50,6 @@ fi
 RUST_LICENSE_MAP="/tmp/rust-license-map.json"
 if command -v cargo >/dev/null 2>&1 && { [[ -f "Cargo.lock" ]] || [[ -f "Cargo.toml" ]]; }; then
   echo "Detected Rust project; fetching crate sources for license detection..." >&2
-  PLUGIN_DIR="${LUNAR_PLUGIN_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd)}"
   (
     set +e
     cargo fetch --quiet 2>&1 || true
@@ -100,4 +103,4 @@ if [[ -f "$RUST_LICENSE_MAP" ]] && jq -e 'length > 0' "$RUST_LICENSE_MAP" >/dev/
 fi
 
 # Collect the full SBOM
-cat "$SBOM_FILE" | lunar collect -j ".sbom.auto.cyclonedx" -
+lunar collect -j ".sbom.auto.cyclonedx" - < "$SBOM_FILE"
