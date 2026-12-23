@@ -788,38 +788,85 @@ class TestSystemDomainSet(unittest.TestCase):
         self.assertIn("team-tools", check.failure_reasons[0])
 
     def test_system_with_domain_passes(self):
-        self.assertEqual(
-            check_system_domain_set(
-                refs_node({
-                    "checked": True,
-                    "system": {"name": "payment-platform", "exists": True, "has_domain": True},
-                    "system_domain": {
-                        "name": "payments",
-                        "exists": True,
-                        "via_system": "payment-platform",
-                    },
-                })
-            ).status,
-            CheckStatus.PASS,
+        check = check_system_domain_set(
+            refs_node({
+                "checked": True,
+                "system": {"name": "payment-platform", "exists": True, "has_domain": True},
+                "system_domain": {
+                    "name": "payments",
+                    "exists": True,
+                    "via_system": "payment-platform",
+                },
+            })
         )
+        self.assertEqual(check.status, CheckStatus.PASS)
+        self.assertFalse(is_skipped(check))
 
-    def test_dangling_domain_passes_here(self):
-        # The system does declare a domain; that it doesn't resolve is
-        # `system-domain-exists`'s failure to report.
-        self.assertEqual(
-            check_system_domain_set(
-                refs_node({
-                    "checked": True,
-                    "system": {"name": "orphan-system", "exists": True, "has_domain": True},
-                    "system_domain": {
-                        "name": "ghost-domain",
-                        "exists": False,
-                        "via_system": "orphan-system",
-                    },
-                })
-            ).status,
-            CheckStatus.PASS,
+    def test_unregistered_domain_fails_and_names_domain_and_system(self):
+        check = check_system_domain_set(
+            refs_node({
+                "checked": True,
+                "system": {"name": "orphan-system", "exists": True, "has_domain": True},
+                "system_domain": {
+                    "name": "ghost-domain",
+                    "exists": False,
+                    "via_system": "orphan-system",
+                },
+            })
         )
+        self.assertEqual(check.status, CheckStatus.FAIL)
+        self.assertEqual(len(check.failure_reasons), 1)
+        reason = check.failure_reasons[0]
+        self.assertIn("belongs to domain 'ghost-domain', which does not exist", reason)
+        self.assertIn("'orphan-system' System entity", reason)
+
+    def test_domain_lookup_error_skips(self):
+        # A 502 or a rejected credential isn't proof the domain is missing.
+        check = check_system_domain_set(
+            refs_node({
+                "checked": True,
+                "system": {"name": "payment-platform", "exists": True, "has_domain": True},
+                "system_domain": {
+                    "name": "payments",
+                    "error": "HTTP 502",
+                    "via_system": "payment-platform",
+                },
+            })
+        )
+        self.assertTrue(is_skipped(check))
+        self.assertIn("'payments'", skip_reason(check))
+        self.assertIn("HTTP 502", skip_reason(check))
+
+    def test_no_recorded_domain_lookup_skips(self):
+        check = check_system_domain_set(
+            refs_node({
+                "checked": True,
+                "system": {"name": "payment-platform", "exists": True, "has_domain": True},
+            })
+        )
+        self.assertTrue(is_skipped(check))
+        self.assertIn("no lookup recorded", skip_reason(check))
+
+    def test_next_to_system_valid_each_broken_step_fails_once(self):
+        # (system-valid fails, system-domain-set fails)
+        for label, refs, system, expected in (
+            ("healthy", HEALTHY_CHAIN, "payment-platform", (False, False)),
+            ("no spec.system", {"checked": True}, None, (True, False)),
+            ("system missing", SYSTEM_MISSING, "payment-platform", (True, False)),
+            ("system error", SYSTEM_ERROR, "payment-platform", (False, False)),
+            ("system without domain", SYSTEM_NO_DOMAIN, "payment-platform", (False, True)),
+            ("domain missing", DOMAIN_MISSING, "payment-platform", (False, True)),
+            ("domain error", DOMAIN_ERROR, "payment-platform", (False, False)),
+        ):
+            with self.subTest(case=label):
+                node = chain_node(refs, system=system)
+                self.assertEqual(
+                    tuple(
+                        check_fn(node).status == CheckStatus.FAIL
+                        for check_fn in (check_system_valid, check_system_domain_set)
+                    ),
+                    expected,
+                )
 
     def test_older_collector_without_has_domain_skips(self):
         # A resolved system with no has_domain is what every collector before
@@ -1619,13 +1666,13 @@ class TestFetchedFromCatalog(unittest.TestCase):
             "system": {"name": "pay", "exists": True, "has_domain": True},
             "system_domain": {"name": "gone", "exists": False, "via_system": "pay"},
         }
-        check = check_system_domain_exists(
-            fetched(spec={"system": "pay"}, annotations=LOCATED, refs=refs)
-        )
-        self.assertIn(
-            f"This component's Backstage entity (defined in {VIEW_URL}) is not at fault",
-            failures(check)[0],
-        )
+        node = fetched(spec={"system": "pay"}, annotations=LOCATED, refs=refs)
+        for check_fn in (check_system_domain_exists, check_system_domain_set):
+            with self.subTest(check=check_fn.__module__):
+                self.assertIn(
+                    f"This component's Backstage entity (defined in {VIEW_URL}) is not at fault",
+                    failures(check_fn(node))[0],
+                )
 
     def test_file_messages_are_unchanged(self):
         data = {"catalog": {"native": {"backstage": {

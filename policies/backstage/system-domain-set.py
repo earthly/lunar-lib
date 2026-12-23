@@ -70,6 +70,31 @@ def main(node=None):
                 f"— set spec.domain on the '{name}' System entity to an existing "
                 "Domain."
             )
+            return c
+
+        # A spec.domain naming a Domain nobody registered groups the System
+        # under nothing, so the Domain has to exist too.
+        domain = c.get_value_or_default(
+            ".catalog.native.backstage.refs.system_domain", {}
+        )
+        domain_name = domain.get("name", "?")
+
+        if "exists" not in domain:
+            skip(c,
+                f"Could not look up domain '{domain_name}' of system '{name}' "
+                f"in Backstage ({domain.get('error', 'no lookup recorded')}); "
+                "skipping rather than failing on a lookup error."
+            )
+            return c
+
+        if not domain["exists"]:
+            fail(c,
+                f"System '{name}' (referenced by spec.system) belongs to domain "
+                f"'{domain_name}', which does not exist in the Backstage catalog. "
+                "This component's catalog-info.yaml is not at fault — fix "
+                f"spec.domain on the '{name}' System entity to match an existing "
+                "Domain, or register the Domain in Backstage."
+            )
     return c
 
 

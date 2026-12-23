@@ -76,6 +76,7 @@ url="${@: -1}"
 # above, and is then resolved through the same mock:
 #   *-nodomain -> System belonging to no domain (no spec.domain at all)
 #   dangling*  -> spec.domain: typo-domain, which resolves 404 -> exists:false
+#   flaky*     -> spec.domain: five, which answers 502 -> error
 #   else       -> spec.domain: payments, which resolves 200 -> exists:true
 # `namespace` is echoed back from the request so a cross-namespace hop (a bare
 # spec.domain on a System in another namespace) can be asserted.
@@ -109,6 +110,7 @@ mock_entity() {
     case "$ename" in
       *-nodomain) dom="" ;;
       dangling*)  dom="typo-domain" ;;
+      flaky*)     dom="five" ;;
       annotated*) dom="annotated-domain" ;;
       *)          dom="payments" ;;
     esac
@@ -689,6 +691,12 @@ for mode in by-name by-query; do
     "$(echo "$DANGLING" | jq -c '.system.has_domain')" 'true'
   assert_eq "[$mode] the component declares no spec.domain, so .refs.domain stays absent" \
     "$(echo "$DANGLING" | jq -c 'has("domain")')" 'false'
+
+  # A failed lookup of that domain is an error, never a missing domain: the
+  # policy fails a missing one and skips an error.
+  assert_eq "[$mode] errored domain lookup -> error marker, not exists:false" \
+    "$(run_full "$MODE_ENV" '' flaky-system http://fake:7007 | jq -c '.refs.system_domain')" \
+    '{"name":"five","error":"HTTP 502","via_system":"flaky-system"}'
 
   # Healthy chain.
   HEALTHY=$(run_full "$MODE_ENV" '' payment-platform http://fake:7007 | jq -c '.refs')
