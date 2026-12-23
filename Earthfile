@@ -94,6 +94,7 @@ test:
     BUILD ./collectors/package-registries+test
     BUILD ./collectors/trivy+test
     BUILD ./collectors/grype+test
+    BUILD ./collectors/syft+test
     BUILD ./collectors/docker+test
     BUILD --pass-args ./collectors/docker+test-main
     BUILD ./collectors/shell+test
@@ -169,7 +170,7 @@ lint:
     # Every lunar-lib import in the docs lists what it runs with include:
     RUN python scripts/validate_readme_includes.py --self-test
     RUN python scripts/validate_readme_includes.py
-    # Policies copy shared modules (the hub packages one plugin dir); copies must match
+    # Plugins copy shared modules (the hub packages one plugin dir); copies must match
     RUN python scripts/validate_shared_modules.py
 
 ai-context:

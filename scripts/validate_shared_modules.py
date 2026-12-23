@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Require every copy of a shared policy module to be identical.
+"""Require every copy of a shared plugin module to be identical.
 
 The hub packages only a plugin's own directory, so a module that several
-policies use is copied into each of them. This fails when the copies differ,
+plugins use is copied into each of them. This fails when the copies differ,
 so a fix made in one copy can't silently miss the others.
 
 Usage:
@@ -12,16 +12,16 @@ Usage:
 import sys
 from pathlib import Path
 
-SHARED = ["version_minimum.py", "rerun_hint.py"]
+SHARED = [("policies", "version_minimum.py"), ("policies", "rerun_hint.py"), ("collectors", "python-deps.py")]
 
 
 def main():
     root = Path(__file__).resolve().parent.parent
     failed = False
-    for name in SHARED:
-        copies = sorted(p for p in (root / "policies").rglob(name) if ".venv" not in p.parts)
+    for kind, name in SHARED:
+        copies = sorted(p for p in (root / kind).rglob(name) if ".venv" not in p.parts)
         if len(copies) < 2:
-            print(f"✗ {name}: expected copies in several policies, found {len(copies)}")
+            print(f"✗ {name}: expected copies in several {kind}, found {len(copies)}")
             failed = True
             continue
         variants = {}

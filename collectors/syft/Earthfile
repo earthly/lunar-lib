@@ -1,5 +1,12 @@
 VERSION 0.8
 
+test:
+    FROM ../../+base-image
+    WORKDIR /workspace
+    COPY python-deps.py .
+    COPY --dir test .
+    RUN python3 test/test_python_deps.py -v
+
 image:
     FROM --pass-args ../../+base-image
 

@@ -1,15 +1,16 @@
-"""Print the project's Python requirements, one plain `name[extras] spec; marker`
-per line, read statically from requirements.txt or else pyproject.toml.
+"""Print the project's Python requirements, one plain `name[extras]spec` per
+line, read statically from requirements.txt or else pyproject.toml.
 
 These collectors run on pull requests, so pip must never build or import code
 from the checkout. Only named requirements reach pip: URLs, local paths and pip
 options are dropped, and nested -r files must stay inside the checkout.
 """
 import os
+import re
 import sys
 
 try:
-    from pip._vendor.packaging.requirements import InvalidRequirement, Requirement
+    from pip._vendor.packaging.requirements import Requirement
 except ImportError:
     sys.exit("Warning: pip isn't installed; skipping Python dependencies")
 
@@ -24,16 +25,26 @@ def inside(path, root):
     return real if real.startswith(root + os.sep) and os.path.isfile(real) else None
 
 
+# What pip gets: one token. In a space, quote, slash or newline pip could find an
+# option, a path or another line, and `x===/../checkout` is a valid requirement.
+SAFE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._,\[\]<>=!~*+-]*")
 ARCHIVES = (".whl", ".zip", ".tar", ".tar.gz", ".tgz", ".tar.bz2", ".tbz", ".tar.xz", ".txz", ".tlz", ".tar.lz", ".tar.lzma")
 
 
 def plain(text):
     try:
         req = Requirement(text.strip())
-    except InvalidRequirement:
+        # Evaluated here, never passed on: a marker string can hold any character.
+        if req.url or (req.marker and not req.marker.evaluate()):
+            return None
+    except (ValueError, SyntaxError):
         return None
+    extras = f"[{','.join(sorted(req.extras))}]" if req.extras else ""
+    line = f"{req.name}{extras}{req.specifier}"
     # A bare file name such as foo-1.0.tar.gz is a local archive to pip.
-    return None if req.url or req.name.lower().endswith(ARCHIVES) else str(req)
+    if req.name.lower().endswith(ARCHIVES) or line.lower().endswith(ARCHIVES):
+        return None
+    return line if SAFE.fullmatch(line) else None
 
 
 def from_requirements(path, root, seen):
