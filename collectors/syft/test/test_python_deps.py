@@ -34,7 +34,7 @@ class PythonDepsTest(unittest.TestCase):
         for name, text in files.items():
             path = self.repo / name
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(text)
+            path.write_bytes(text if isinstance(text, bytes) else text.encode())
         out = Path(tempfile.mkdtemp(dir=self.tmp))
         subprocess.run([sys.executable, "-I", str(SCRIPT), str(out)], cwd=self.repo, capture_output=True, check=True)
         self.constraints = (out / "constraints.txt").read_text().splitlines()
@@ -48,6 +48,12 @@ class PythonDepsTest(unittest.TestCase):
             "torch==2.1.0+cu118\n"
             "six==1.16.0\n"
         )}), ["six==1.16.0", "attrs[tests]<24,>=23", "torch==2.1.0+cu118"])
+
+    def test_reads_files_the_way_pip_does(self):
+        text = "# a path: C:\\\r\nsix==1.16.0 \\\r\n    --hash=sha256:00\r\nidna==3.4\r\n"
+        for encoding in ("utf-8", "utf-8-sig", "utf-16"):
+            with self.subTest(encoding):
+                self.assertEqual(self.deps({"requirements.txt": text.encode(encoding)}), ["six==1.16.0", "idna==3.4"])
 
     def test_drops_everything_else(self):
         lines = [
@@ -74,7 +80,7 @@ class PythonDepsTest(unittest.TestCase):
         (self.tmp / "outside.txt").write_text("outside\n")
         (self.repo / "link.txt").symlink_to(self.tmp / "outside.txt")
         self.assertEqual(self.deps({
-            "requirements.txt": "-r sub/more.txt\n-r ../outside.txt\n-r link.txt\n--requirement=requirements.txt\n",
+            "requirements.txt": "-r 'sub/more.txt'\n-r ../outside.txt\n-r link.txt\n--requirement=requirements.txt\n",
             "sub/more.txt": "six\n-r ../requirements.txt\n",
         }), ["six"])
 

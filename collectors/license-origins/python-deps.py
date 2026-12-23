@@ -54,16 +54,20 @@ def from_requirements(path, root, seen, kind="requirements"):
     if not real or (kind, real) in seen:
         return
     seen.add((kind, real))
-    with open(real, encoding="utf-8", errors="replace") as f:
-        lines = f.read().replace("\\\n", "").splitlines()
-    for line in lines:
+    # Like pip: byte-order marks count (PowerShell writes UTF-16), and a comment
+    # line never continues onto the next.
+    with open(real, "rb") as f:
+        utf16 = f.read(2) in (b"\xff\xfe", b"\xfe\xff")
+    with open(real, encoding="utf-16" if utf16 else "utf-8-sig", errors="replace") as f:
+        text = re.sub(r"(?m)^[ \t]*#.*$", "", f.read())
+    for line in text.replace("\\\n", "").splitlines():
         line = line.split(" #", 1)[0].split("\t#", 1)[0].strip()
-        if not line or line.startswith("#"):
+        if not line:
             continue
         if line.startswith("-"):
             for flag, nested_kind in FLAGS.items():
                 if line.startswith(flag):
-                    nested = os.path.join(os.path.dirname(real), line[len(flag):].lstrip(" \t="))
+                    nested = os.path.join(os.path.dirname(real), line[len(flag):].lstrip(" \t=").strip("\"'"))
                     yield from from_requirements(nested, root, seen, nested_kind)
                     break
             continue
