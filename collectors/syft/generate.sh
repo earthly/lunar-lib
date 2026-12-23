@@ -32,13 +32,16 @@ if command -v python3 >/dev/null 2>&1 || command -v python >/dev/null 2>&1; then
     # checkout's code: it gets only named requirements, read statically, as
     # wheels, from an empty directory, with the checkout off sys.path.
     pip_dir=$(mktemp -d)
-    "$PYTHON_CMD" -I "$PLUGIN_DIR/python-deps.py" > "$pip_dir/requirements.txt" || true
+    "$PYTHON_CMD" -I "$PLUGIN_DIR/python-deps.py" "$pip_dir" || true
     if [[ -s "$pip_dir/requirements.txt" ]]; then
       target="$PWD/$python_packages_dir"
       rm -rf -- "$target"
       (cd "$pip_dir" && "$PYTHON_CMD" -I -m pip install --quiet --upgrade pip >/dev/null 2>&1) || true
-      (cd "$pip_dir" && "$PYTHON_CMD" -I -m pip install --quiet --only-binary=:all: --target "$target" -r requirements.txt >/dev/null 2>&1) || \
-        echo "Warning: Some Python packages failed to install; license detection may be incomplete" >&2
+      wheels() { (cd "$pip_dir" && "$PYTHON_CMD" -I -m pip install --quiet --only-binary=:all: --target "$target" -c constraints.txt "$@" </dev/null >/dev/null 2>&1); }
+      # One package with no wheel for this Python fails the whole set, so then install one by one.
+      wheels -r requirements.txt || while read -r req; do
+        wheels "$req" || wheels --no-deps "$req" || echo "Warning: no wheel for $req; license detection may be incomplete" >&2
+      done < "$pip_dir/requirements.txt"
     fi
   fi
 fi

@@ -35,9 +35,10 @@ class PythonDepsTest(unittest.TestCase):
             path = self.repo / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(text)
-        out = subprocess.run([sys.executable, "-I", str(SCRIPT)],
-                             cwd=self.repo, capture_output=True, text=True, check=True)
-        return out.stdout.splitlines()
+        out = Path(tempfile.mkdtemp(dir=self.tmp))
+        subprocess.run([sys.executable, "-I", str(SCRIPT), str(out)], cwd=self.repo, capture_output=True, check=True)
+        self.constraints = (out / "constraints.txt").read_text().splitlines()
+        return (out / "requirements.txt").read_text().splitlines()
 
     def test_keeps_named_requirements(self):
         self.assertEqual(self.deps({"requirements.txt": (
@@ -76,6 +77,14 @@ class PythonDepsTest(unittest.TestCase):
             "requirements.txt": "-r sub/more.txt\n-r ../outside.txt\n-r link.txt\n--requirement=requirements.txt\n",
             "sub/more.txt": "six\n-r ../requirements.txt\n",
         }), ["six"])
+
+    def test_constraints(self):
+        (self.tmp / "outside.txt").write_text("outside==1\n")
+        self.assertEqual(self.deps({
+            "requirements.txt": "attrs[tests]>=23\n-c pins/all.txt\n--constraint=../outside.txt\n",
+            "pins/all.txt": "attrs==23.1.0\nidna[x]==3.4\nx===/../repo\n-e .\n",
+        }), ["attrs[tests]>=23"])
+        self.assertEqual(self.constraints, ["attrs>=23", "attrs==23.1.0", "idna==3.4"])
 
     def test_pyproject(self):
         self.assertEqual(self.deps({"pyproject.toml": (

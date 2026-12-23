@@ -1,9 +1,10 @@
-"""Print the project's Python requirements, one plain `name[extras]spec` per
-line, read statically from requirements.txt or else pyproject.toml.
+"""Write the project's Python requirements to <dir>/requirements.txt and their
+constraints to <dir>/constraints.txt, one plain `name[extras]spec` per line,
+read statically from requirements.txt or else pyproject.toml.
 
 These collectors run on pull requests, so pip must never build or import code
 from the checkout. Only named requirements reach pip: URLs, local paths and pip
-options are dropped, and nested -r files must stay inside the checkout.
+options are dropped, and nested -r and -c files must stay inside the checkout.
 """
 import os
 import re
@@ -28,6 +29,7 @@ def inside(path, root):
 # What pip gets: one token. In a space, quote, slash or newline pip could find an
 # option, a path or another line, and `x===/../checkout` is a valid requirement.
 SAFE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._,\[\]<>=!~*+-]*")
+FLAGS = {"-r": "requirements", "--requirement": "requirements", "-c": "constraints", "--constraint": "constraints"}
 ARCHIVES = (".whl", ".zip", ".tar", ".tar.gz", ".tgz", ".tar.bz2", ".tbz", ".tar.xz", ".txz", ".tlz", ".tar.lz", ".tar.lzma")
 
 
@@ -47,11 +49,11 @@ def plain(text):
     return line if SAFE.fullmatch(line) else None
 
 
-def from_requirements(path, root, seen):
+def from_requirements(path, root, seen, kind="requirements"):
     real = inside(path, root)
-    if not real or real in seen:
+    if not real or (kind, real) in seen:
         return
-    seen.add(real)
+    seen.add((kind, real))
     with open(real, encoding="utf-8", errors="replace") as f:
         lines = f.read().replace("\\\n", "").splitlines()
     for line in lines:
@@ -59,16 +61,16 @@ def from_requirements(path, root, seen):
         if not line or line.startswith("#"):
             continue
         if line.startswith("-"):
-            for flag in ("--requirement", "-r"):
+            for flag, nested_kind in FLAGS.items():
                 if line.startswith(flag):
-                    nested = line[len(flag):].lstrip(" \t=")
-                    yield from from_requirements(os.path.join(os.path.dirname(real), nested), root, seen)
+                    nested = os.path.join(os.path.dirname(real), line[len(flag):].lstrip(" \t="))
+                    yield from from_requirements(nested, root, seen, nested_kind)
                     break
             continue
         # Per-requirement options such as --hash.
         req = plain(line.split(" --", 1)[0])
         if req:
-            yield req
+            yield kind, req
 
 
 def from_pyproject(path, root):
@@ -95,20 +97,27 @@ def from_pyproject(path, root):
             yield req
 
 
-def main():
+def main(out):
     root = os.path.realpath(".")
     try:
         if os.path.isfile("requirements.txt"):
             reqs = list(from_requirements("requirements.txt", root, set()))
         elif os.path.isfile("pyproject.toml"):
-            reqs = list(from_pyproject("pyproject.toml", root))
+            reqs = [("requirements", req) for req in from_pyproject("pyproject.toml", root)]
         else:
             reqs = []
     except Exception as e:
         print(f"Warning: could not read Python requirements ({type(e).__name__}: {e})", file=sys.stderr)
         return
-    for req in dict.fromkeys(reqs):
-        print(req)
+    files = {
+        "requirements.txt": [req for kind, req in reqs if kind == "requirements"],
+        # The requirements too, so packages installed one by one keep to every
+        # pin. pip allows no extras here.
+        "constraints.txt": [re.sub(r"\[.*\]", "", req) for _, req in reqs],
+    }
+    for name, lines in files.items():
+        with open(os.path.join(out, name), "w") as f:
+            f.writelines(f"{line}\n" for line in dict.fromkeys(lines))
 
 
-main()
+main(sys.argv[1])

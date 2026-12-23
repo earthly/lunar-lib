@@ -185,19 +185,20 @@ fetch_python_deps() {
   # This runs on pull requests, so pip must never build or import the
   # checkout's code: it gets only named requirements, read statically, as
   # wheels, from an empty directory, with the checkout off sys.path.
-  local pip_dir target="$PWD/$target_dir"
+  local pip_dir req target="$PWD/$target_dir"
   pip_dir=$(mktemp -d)
-  "$python_cmd" -I "$SCRIPT_DIR/python-deps.py" > "$pip_dir/requirements.txt" || true
+  "$python_cmd" -I "$SCRIPT_DIR/python-deps.py" "$pip_dir" || true
   if [[ ! -s "$pip_dir/requirements.txt" ]]; then
     echo "No named Python requirements found; skipping Python license scan" >&2
     return
   fi
   rm -rf -- "$target"
   (cd "$pip_dir" && "$python_cmd" -I -m pip install --quiet --upgrade pip >/dev/null 2>&1) || true
-  (cd "$pip_dir" && "$python_cmd" -I -m pip install --quiet --only-binary=:all: --target "$target" -r requirements.txt >/dev/null 2>&1) || {
-    echo "Warning: pip install failed; Python license scanning may be incomplete" >&2
-    return
-  }
+  wheels() { (cd "$pip_dir" && "$python_cmd" -I -m pip install --quiet --only-binary=:all: --target "$target" -c constraints.txt "$@" </dev/null >/dev/null 2>&1); }
+  # One package with no wheel for this Python fails the whole set, so then install one by one.
+  wheels -r requirements.txt || while read -r req; do
+    wheels "$req" || wheels --no-deps "$req" || echo "Warning: no wheel for $req; Python license scanning may be incomplete" >&2
+  done < "$pip_dir/requirements.txt"
 
   if [ -d "$target_dir" ]; then
     LICENSE_SEARCH_DIRS+=("$target_dir")
