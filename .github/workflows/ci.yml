@@ -113,12 +113,12 @@ jobs:
           HEAD_REF: ${{ github.head_ref }}
           REF_NAME: ${{ github.ref_name }}
         run: |-
-          if [ "${{ github.event_name }}" == "pull_request" ]; then
+          if [ "$GITHUB_EVENT_NAME" == "pull_request" ]; then
             RAW_BRANCH="$HEAD_REF"
           else
             RAW_BRANCH="$REF_NAME"
           fi
-          if [ "${{ github.ref }}" == "refs/heads/main" ]; then
+          if [ "$GITHUB_REF" == "refs/heads/main" ]; then
             echo "tag=${GITHUB_SHA::8}" >> "$GITHUB_OUTPUT"
           else
             echo "tag=${RAW_BRANCH//\//-}" >> "$GITHUB_OUTPUT"
