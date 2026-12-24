@@ -23,7 +23,7 @@ This plugin provides the following policies (use `include` to select a subset):
 | `system-exists` | Verifies the declared `spec.system` exists in Backstage (needs collector `backstage_url`) |
 | `system-valid` | Verifies both System steps in one check: `spec.system` is set, and it resolves to a System in Backstage (the second step needs collector `backstage_url`) |
 | `system-domain-exists` | Verifies the domain that the component's *system* belongs to exists in Backstage — the transitive check for an ordinary `kind: Component` file (needs collector `backstage_url`) |
-| `system-domain-set` | Verifies that the component's *system* belongs to a domain at all (needs collector `backstage_url`) |
+| `system-domain-set` | Verifies that the component's *system* belongs to a domain, and that the domain exists in Backstage (needs collector `backstage_url`) |
 | `system-domain-valid` | Verifies the whole chain in one check: `spec.system` resolves to a System, the System belongs to a domain, and that domain exists in Backstage (needs collector `backstage_url`) |
 | `required-annotations` | Validates that configured annotation keys are present, and optionally that their values match typed constraints (opt-in via the `required_annotations` input) |
 | `required-tag-patterns` | Validates that the component's tags match configured glob patterns (opt-in via the `required_tag_patterns` input) |
@@ -55,7 +55,7 @@ This policy reads from the following Component JSON paths. The presence of `.cat
 | `.catalog.native.backstage.refs.checked` | boolean | `backstage` collector — `true` when `backstage_url` is configured; the RI checks skip (pass) when absent |
 | `.catalog.native.backstage.refs.domain` | object | `backstage` collector — `{ name, exists }` (or `{ name, error }` on a transient lookup failure) for `spec.domain`; read by `domain-exists` |
 | `.catalog.native.backstage.refs.system` | object | `backstage` collector — `{ name, exists }` (or `{ name, error }`) for `spec.system`, plus `has_domain` once the system resolves; read by `system-exists`, `system-valid`, `system-domain-set` and `system-domain-valid` |
-| `.catalog.native.backstage.refs.system_domain` | object | `backstage` collector — `{ name, exists, via_system }` (or `{ name, error, via_system }`) for the domain the component's system belongs to; read by `system-domain-exists` and `system-domain-valid` |
+| `.catalog.native.backstage.refs.system_domain` | object | `backstage` collector — `{ name, exists, via_system }` (or `{ name, error, via_system }`) for the domain the component's system belongs to; read by `system-domain-exists`, `system-domain-set` and `system-domain-valid` |
 
 **Note:** Ensure the `backstage` collector is configured before enabling this policy. The referential-integrity checks (`domain-exists`, `system-exists`, `system-domain-*`) additionally require the collector to be configured with a `backstage_url` (and, for authenticated instances, a `BACKSTAGE_TOKEN` secret); without it they **skip (and pass)** rather than fail, since referential integrity cannot be verified. `system-valid` needs it only for its second step: without it, an unset `spec.system` still fails and a set one skips. (A durable "pending" state isn't available — post-collection the SDK resolves a data-less check to fail/error, not pending — so these checks skip to pass when unverified, mirroring the opt-in `required-*` / `disallowed-*` checks.)
 
@@ -282,7 +282,7 @@ These checks read the `.refs` block the `backstage` collector writes when it is 
         "spec": { "system": "orphan-system" },
         "refs": {
           "checked": true,
-          "system": { "name": "orphan-system", "exists": true },
+          "system": { "name": "orphan-system", "exists": true, "has_domain": true },
           "system_domain": {
             "name": "ghost-domain",
             "exists": false,
@@ -295,7 +295,7 @@ These checks read the `.refs` block the `backstage` collector writes when it is 
 }
 ```
 
-`system-domain-exists` **fails**: `"System 'orphan-system' (referenced by spec.system) belongs to domain 'ghost-domain', which does not exist in the Backstage catalog."` The message names the System deliberately — this component's `catalog-info.yaml` has nothing to correct, because `spec.domain` lives on the System entity, whose catalog file is typically owned by another team.
+`system-domain-exists` and `system-domain-set` both **fail**: `"System 'orphan-system' (referenced by spec.system) belongs to domain 'ghost-domain', which does not exist in the Backstage catalog."` The message names the System deliberately — this component's `catalog-info.yaml` has nothing to correct, because `spec.domain` lives on the System entity, whose catalog file is typically owned by another team.
 
 `system-domain-exists` **passes** whenever there is nothing to cross-check: no `spec.system` declared, the system itself didn't resolve (that is `system-exists`'s failure to report, not a second one), or the system belongs to no domain at all.
 
@@ -320,6 +320,7 @@ These checks read the `.refs` block the `backstage` collector writes when it is 
 
 `system-domain-set` **fails**: `"System 'team-tools' (referenced by spec.system) does not belong to any domain."` Like `system-domain-exists`, it names the System, because `spec.domain` is set on that entity. It **skips**, rather than passing, when there is no System to check: no `spec.system` is declared (`system-set` fails that) or the system doesn't resolve (`system-exists` fails that). It also skips when `has_domain` is absent from a resolved system, which is what a collector older than this check writes.
 
+An unregistered domain fails both `system-domain-exists` and `system-domain-set`, so include only one of the two. `system-valid` plus `system-domain-set` covers the whole chain, and each broken step fails once.
 
 **Not configured / transient outage — they skip (pass).** When the collector has no `backstage_url`, `.refs` is absent entirely (no `.refs.checked`) and every referential-integrity check **skips (passes)** — referential integrity couldn't run, so they don't fail. If the collector *is* configured but a lookup hits a transient Backstage error, that ref is recorded as `{ "name": "...", "error": "..." }` and the corresponding check **skips (passes)** too, rather than false-failing on an outage:
 
@@ -403,7 +404,7 @@ When this policy fails, resolve it by updating your `catalog-info.yaml`:
 3. **Missing owner** - Add `spec.owner` with a valid team or user reference (e.g., `team-payments`)
 4. **Missing lifecycle** - Add `spec.lifecycle` with a stage: `production`, `experimental`, or `deprecated`
 5. **Missing system** (`system-set` / `system-valid`) - Add `spec.system` referencing the parent system that groups related components
-6. **Referential-integrity failure** (`domain-exists` / `system-exists` / `system-valid` / `system-domain-valid`) - The `spec.domain` or `spec.system` value points at an entity that does not exist in the Backstage catalog. Fix the reference to match an existing entity's `metadata.name`, or register the missing Domain/System in Backstage
+6. **Referential-integrity failure** (`domain-exists` / `system-exists` / `system-valid` / `system-domain-exists` / `system-domain-set` / `system-domain-valid`) - The `spec.domain` or `spec.system` value points at an entity that does not exist in the Backstage catalog. Fix the reference to match an existing entity's `metadata.name`, or register the missing Domain/System in Backstage. When the failure names a System's domain, the reference to fix is in that System's own catalog file
 7. **System has no domain** (`system-domain-set` / `system-domain-valid`) - Set `spec.domain` on the named System entity, in that System's own catalog file
 8. **Missing link type** (`required-link-types`) - Add a `metadata.links` entry with the missing `type` and its `url`
 9. **No dependencies** (`dependencies-documented`) - List the entities the component depends on under `spec.dependsOn` (e.g. `resource:payments-db`), or in the annotation named by `dependencies_annotation`
