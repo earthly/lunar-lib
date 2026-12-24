@@ -11,7 +11,7 @@ image:
     # upgrade re-runs every build instead of coming out of the layer cache.
     RUN --no-cache apt-get update -qq && \
         apt-get upgrade -y && \
-        apt-get install -y --no-install-recommends postgresql-client gcc libc6-dev && \
+        apt-get install -y --no-install-recommends postgresql-client && \
         rm -rf /var/lib/apt/lists/*
 
     ARG TARGETARCH
@@ -35,6 +35,9 @@ image:
     ENV PATH="/usr/local/cargo/bin:$PATH"
     RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | \
         sh -s -- -y --default-toolchain stable --profile minimal
+
+    # scan.sh never runs curl, and Debian is slow to fix its CVEs.
+    RUN apt-get purge -y --autoremove curl
 
     # Install Node.js (amd64 -> x64 for Node naming, arm64 stays arm64)
     # renovate: datasource=node-version depName=node
