@@ -43,8 +43,10 @@ image:
     # back to `git ls-files` when the repo has no root package.json.
     # protocol.*.allow=user refuses submodule fetches, which CVE-2026-111760 needs
     # and Debian's git 2.47.3 is unpatched for. Drop it once Debian ships the fix.
+    # curl goes: no script here runs it, and Debian is slow to fix its CVEs.
     RUN --no-cache apt-get update && apt-get upgrade -y && \
         apt-get install -y --no-install-recommends git && \
+        apt-get purge -y --autoremove curl && \
         rm -rf /var/lib/apt/lists/* && \
         git config --system --add safe.directory '*' && \
         for p in https http ssh git; do git config --system "protocol.$p.allow" user; done

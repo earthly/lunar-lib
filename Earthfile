@@ -194,7 +194,6 @@ all:
     BUILD --pass-args ./collectors/trivy+image
     BUILD --pass-args ./collectors/grype+image
     BUILD --pass-args ./collectors/gitleaks+image
-    BUILD --pass-args ./collectors/php+image
     BUILD --pass-args ./collectors/rust+image
     BUILD --pass-args ./collectors/cpp+image
     BUILD --pass-args ./collectors/github-actions+image
