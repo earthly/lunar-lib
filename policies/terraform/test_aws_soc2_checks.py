@@ -2559,7 +2559,7 @@ resource "aws_dynamodb_table" "orders" {
     }
   }''')
         self.assertEqual(st, CheckStatus.FAIL)
-        self.assertIn("replicas from a dynamic block does not set deletion_protection_enabled", msg)
+        self.assertIn("replica from a dynamic block does not set deletion_protection_enabled", msg)
 
     def test_protected_dynamic_replicas_pass(self):
         st, _ = self.check(self.TABLE % '''deletion_protection_enabled = true

@@ -37,7 +37,7 @@ def main(node=None):
                 for content in block(d, "content"):
                     if not truthy(content.get(_ATTR, False)):
                         offenders.append("{} {}".format(
-                            address(module, rtype, name, " replicas from a dynamic block"),
+                            address(module, rtype, name, " replica from a dynamic block"),
                             not_true_reason(content, _ATTR)))
 
         for offender in offenders:
