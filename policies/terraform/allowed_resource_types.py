@@ -30,7 +30,7 @@ def main(node=None):
                     addresses.append(address(module, rtype, name))
 
         for rtype in sorted(outside):
-            c.fail("{} is not in allowed_resource_types ({}).".format(rtype, ", ".join(outside[rtype])))
+            c.fail("{} is not in allowed_resource_types ({}).".format(rtype, ", ".join(sorted(outside[rtype]))))
     return c
 
 

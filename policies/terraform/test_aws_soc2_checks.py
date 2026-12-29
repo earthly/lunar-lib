@@ -3167,6 +3167,12 @@ data "aws_iam_policy_document" "unlisted_data_source" {}
         self.assertIn("aws_dynamodb_table is not in allowed_resource_types (aws_dynamodb_table.orders)", msg)
         self.assertNotIn("aws_iam_policy_document", msg)  # data sources create nothing
 
+    def test_message_does_not_depend_on_file_order(self):
+        a, b = 'resource "aws_sqs_queue" "a" {}', 'resource "aws_sqs_queue" "b" {}'
+        for files in ({"a.tf": a, "b.tf": b}, {"b.tf": b, "a.tf": a}):
+            _, msg = self.check("aws_s3_*", src=files)
+            self.assertIn("(aws_sqs_queue.a, aws_sqs_queue.b)", msg)
+
     def test_skips_without_resources(self):
         st, _ = self.check("aws_s3_*", src='data "aws_caller_identity" "current" {}')
         self.assertEqual(st, CheckStatus.SKIPPED)
