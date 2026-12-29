@@ -1614,7 +1614,7 @@ def hcl(files):
 
 
 def run(mod, n, **inputs):
-    """``(status, failure text)`` with policy inputs set."""
+    """``(status, failure or skip text)`` with policy inputs set."""
     for k, v in inputs.items():
         os.environ["LUNAR_VAR_" + k] = v
     try:
@@ -1623,9 +1623,10 @@ def run(mod, n, **inputs):
         for k in inputs:
             os.environ.pop("LUNAR_VAR_" + k, None)
     results = getattr(c, "_results", [])
+    text = " ".join(r.failure_message or "" for r in results)
     if any(r.result == CheckStatus.SKIPPED for r in results):
-        return CheckStatus.SKIPPED, ""
-    return c.status, " ".join(r.failure_message or "" for r in results)
+        return CheckStatus.SKIPPED, text
+    return c.status, text
 
 
 BUCKET = '''
@@ -3173,6 +3174,156 @@ data "aws_iam_policy_document" "unlisted_data_source" {}
     def test_skips_without_terraform_data(self):
         st, _ = run(allowed_resource_types, EMPTY, allowed_resource_types="aws_s3_*")
         self.assertEqual(st, CheckStatus.SKIPPED)
+
+
+class SwitchedOffResourcesTest(unittest.TestCase):
+    """``count`` and ``for_each`` decide whether a resource exists at all."""
+
+    BUCKET = '''
+resource "aws_s3_bucket" "data" {
+  %s
+  bucket = "acme-data"
+}
+'''
+    SECRET = '''
+resource "aws_secretsmanager_secret" "db" {
+  %s
+  name = "prod/db"
+}
+'''
+    # check -> (the resource it requires a setting on, the resource providing it)
+    SPLIT = {
+        aws_s3_versioning_enabled: (BUCKET, '''
+resource "aws_s3_bucket_versioning" "data" {
+  %s
+  bucket = aws_s3_bucket.data.id
+  versioning_configuration {
+    status = "Enabled"
+  }
+}'''),
+        aws_s3_deny_insecure_transport: (BUCKET, '''
+resource "aws_s3_bucket_policy" "data" {
+  %s
+  bucket = aws_s3_bucket.data.id
+  policy = jsonencode({
+    Statement = [{
+      Effect    = "Deny"
+      Principal = "*"
+      Action    = "s3:*"
+      Resource  = "${aws_s3_bucket.data.arn}/*"
+      Condition = { Bool = { "aws:SecureTransport" = "false" } }
+    }]
+  })
+}'''),
+        aws_s3_abort_incomplete_multipart: (BUCKET, '''
+resource "aws_s3_bucket_lifecycle_configuration" "data" {
+  %s
+  bucket = aws_s3_bucket.data.id
+  rule {
+    id     = "abort-mpu"
+    status = "Enabled"
+    filter {}
+    abort_incomplete_multipart_upload {
+      days_after_initiation = 7
+    }
+  }
+}'''),
+        aws_s3_object_lock_enabled: (BUCKET, '''
+resource "aws_s3_bucket_object_lock_configuration" "data" {
+  %s
+  bucket = aws_s3_bucket.data.id
+  rule {
+    default_retention {
+      mode = "COMPLIANCE"
+      days = 30
+    }
+  }
+}'''),
+        aws_secretsmanager_rotation_enabled: (SECRET, '''
+resource "aws_secretsmanager_secret_rotation" "db" {
+  %s
+  secret_id = aws_secretsmanager_secret.db.id
+  rotation_rules {
+    automatically_after_days = 30
+  }
+}'''),
+    }
+
+    def verdict(self, mod, target="", provider="", extra=""):
+        t, p = self.SPLIT[mod]
+        return run(mod, hcl(t % target + p % provider + extra), object_lock_buckets="data, other")
+
+    def assert_each(self, expected, conditions, sides=("provider",), text=""):
+        for mod in self.SPLIT:
+            for condition in conditions:
+                with self.subTest(check=mod.__name__, condition=condition):
+                    st, msg = self.verdict(mod, **{side: condition for side in sides})
+                    self.assertEqual(st, expected)
+                    self.assertIn(text, msg)
+
+    def test_setting_that_is_never_created_fails(self):
+        self.assert_each(CheckStatus.FAIL, ["count = 0", "for_each = {}"])
+
+    def test_setting_that_is_always_created_passes(self):
+        self.assert_each(CheckStatus.PASS, ["", "count = 1", 'for_each = { a = "b" }'])
+
+    CONDITIONS = ["count = var.on ? 1 : 0", "for_each = var.regions"]
+
+    def test_setting_behind_its_own_condition_is_unverified(self):
+        self.assert_each(CheckStatus.SKIPPED, self.CONDITIONS, text="UNVERIFIED")
+
+    def test_setting_with_the_same_condition_as_its_target_passes(self):
+        self.assert_each(CheckStatus.PASS, self.CONDITIONS, sides=("target", "provider"))
+
+    def test_setting_with_a_narrower_condition_than_its_target_is_unverified(self):
+        for mod in self.SPLIT:
+            with self.subTest(check=mod.__name__):
+                st, _ = self.verdict(mod, "count = var.on ? 1 : 0", "count = var.on && var.strict ? 1 : 0")
+                self.assertEqual(st, CheckStatus.SKIPPED)
+
+    def test_setting_counted_from_its_target_passes(self):
+        st, _ = self.verdict(aws_s3_versioning_enabled, "count = var.on ? 1 : 0", "count = length(aws_s3_bucket.data)")
+        self.assertEqual(st, CheckStatus.PASS)
+
+    def test_missing_setting_still_fails_next_to_an_unverified_one(self):
+        # Check.skip() clears earlier failures, so it can't report the unverified one here.
+        for mod in self.SPLIT:
+            with self.subTest(check=mod.__name__):
+                other = (self.SPLIT[mod][0] % "").replace('"data"', '"other"').replace('"db"', '"other"')
+                other = other.replace("acme-data", "acme-other").replace("prod/db", "prod/other")
+                st, msg = self.verdict(mod, provider="count = var.on ? 1 : 0", extra=other)
+                self.assertEqual(st, CheckStatus.FAIL)
+                self.assertIn(".other", msg)
+                self.assertIn("UNVERIFIED", msg)
+
+    def test_target_behind_a_condition_is_still_checked(self):
+        for mod in self.SPLIT:
+            with self.subTest(check=mod.__name__):
+                target = self.SPLIT[mod][0] % "count = var.on ? 1 : 0"
+                self.assertEqual(run(mod, hcl(target), object_lock_buckets="data")[0], CheckStatus.FAIL)
+
+    def test_resources_that_are_never_created_are_not_checked(self):
+        off = '''
+resource "aws_dynamodb_table" "t" {
+  count = 0
+  name  = "t"
+}
+resource "aws_iam_policy" "admin" {
+  count  = 0
+  name   = "admin"
+  policy = jsonencode({ Statement = [{ Effect = "Allow", Action = "*", Resource = "*" }] })
+}
+resource "aws_secretsmanager_secret_policy" "db" {
+  count      = 0
+  secret_arn = "arn:aws:secretsmanager:us-east-1:111111111111:secret:db"
+  policy     = "{}"
+}
+''' + self.BUCKET % "count = 0" + self.SECRET % "for_each = {}"
+        for mod in (*self.SPLIT, aws_dynamodb_deletion_protection, aws_iam_no_wildcard_actions,
+                    aws_iam_passrole_scoped, aws_secretsmanager_block_public_policy, allowed_resource_types):
+            with self.subTest(check=mod.__name__):
+                st, _ = run(mod, hcl(off), object_lock_buckets="data", allowed_resource_types="aws_sqs_queue")
+                self.assertEqual(st, CheckStatus.SKIPPED)
 
 
 class JsonencodeReaderTest(unittest.TestCase):

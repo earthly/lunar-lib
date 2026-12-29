@@ -1,7 +1,7 @@
 """Require S3 bucket policies to deny requests that do not use TLS."""
 
 from lunar_policy import Check
-from helpers import iter_module_resources, points_at, address, is_interpolated
+from helpers import iter_module_resources, attached_to, address, is_interpolated, report
 from policy_documents import ModuleIndex, resolve
 
 YES, NO, UNKNOWN = "yes", "no", "unknown"
@@ -80,44 +80,52 @@ def main(node=None):
         index = ModuleIndex(native)
         bucket_policies = list(iter_module_resources(native, "aws_s3_bucket_policy"))
 
-        for module, _, bname, bcfg in buckets:
+        failures, unverified = [], []
+        for target in buckets:
+            module, _, bname, bcfg = target
             bucket = address(module, "aws_s3_bucket", bname)
-            names = (bcfg.get("bucket"),)
             policies = []
             if bcfg.get("policy") is not None:  # legacy inline argument
-                policies.append(("aws_s3_bucket.{}".format(bname), bcfg.get("policy")))
+                policies.append(("aws_s3_bucket.{}".format(bname), bcfg.get("policy"), True))
             policies.extend(
-                ("aws_s3_bucket_policy.{}".format(pname), pcfg.get("policy"))
-                for m, _, pname, pcfg in bucket_policies
-                if m == module and points_at(pcfg, "bucket", "aws_s3_bucket", bname, names)
+                ("aws_s3_bucket_policy.{}".format(pname), pcfg.get("policy"), certain)
+                for pname, pcfg, certain in attached_to(bucket_policies, "bucket", target, (bcfg.get("bucket"),))
             )
 
             if not policies:
-                c.fail(
+                failures.append(
                     "{} has no bucket policy denying requests where "
                     "aws:SecureTransport is false.".format(bucket)
                 )
                 continue
 
-            docs = [(label, resolve(value, module, index)) for label, value in policies]
-            verdicts = {label: [tls_deny(st) for st in doc.statements] for label, doc in docs}
-            if any(YES in v for v in verdicts.values()):
+            denying, unread = [], []
+            for label, value, certain in policies:
+                doc = resolve(value, module, index)
+                verdicts = [tls_deny(st) for st in doc.statements]
+                if YES in verdicts:
+                    denying.append(certain)
+                elif UNKNOWN in verdicts or not doc.complete:
+                    unread.append(label)
+            if True in denying:
                 continue
 
-            unread = [label for label, doc in docs if not doc.complete or UNKNOWN in verdicts[label]]
-            if unread:
-                c.fail(
+            if denying:
+                unverified.append(bucket)
+            elif unread:
+                failures.append(
                     "{}: the bucket policy in {} can't be fully read without "
                     "running Terraform, so its TLS deny can't be verified. Declare the deny "
                     "statically, with jsonencode() or an aws_iam_policy_document "
                     "statement.".format(bucket, ", ".join(unread))
                 )
             else:
-                c.fail(
+                failures.append(
                     "{}: the bucket policy ({}) does not deny s3:* to Principal "
                     "\"*\" on the bucket's objects when aws:SecureTransport is false.".format(
-                        bucket, ", ".join(label for label, _ in docs))
+                        bucket, ", ".join(label for label, _, _ in policies))
                 )
+        report(c, failures, "the TLS deny", unverified)
     return c
 
 

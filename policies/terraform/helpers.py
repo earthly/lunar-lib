@@ -140,13 +140,8 @@ def hcl_files(native_files_node):
         yield posixpath.dirname(path if isinstance(path, str) else ""), raw
 
 
-def iter_module_resources(native_files_node, *rtypes):
-    """Yield ``(module, rtype, name, config)`` for every resource of the given types.
-
-    Correlate resources within one ``module`` only. Root modules for different
-    environments routinely reuse names (``aws_s3_bucket.this``), and matching
-    across them lets one environment's configuration vouch for another's.
-    """
+def _declared_resources(native_files_node, *rtypes):
+    """Yield ``(module, rtype, name, config)`` for every declared resource."""
     want = set(rtypes)
     for module, raw in hcl_files(native_files_node):
         resources = raw.get("resource", {})
@@ -162,6 +157,38 @@ def iter_module_resources(native_files_node, *rtypes):
                     yield module, rtype, name, cfg
 
 
+def resource_presence(cfg):
+    """Literal instance presence, or None when source HCL needs evaluation."""
+    if "count" in cfg and "for_each" in cfg:
+        return None
+    if "count" in cfg:
+        count = cfg["count"]
+        if type(count) is int and count >= 0:
+            return count > 0
+        return None
+    if "for_each" in cfg:
+        instances = cfg["for_each"]
+        if isinstance(instances, dict) and not any("${" in key for key in instances):
+            return bool(instances)
+        return None
+    return True
+
+
+def iter_module_resources(native_files_node, *rtypes):
+    """Yield ``(module, rtype, name, config)`` for every resource of the given types.
+
+    A literal ``count = 0`` or empty ``for_each`` creates nothing, so that
+    resource is left out: it needs no setting and provides none.
+
+    Correlate resources within one ``module`` only. Root modules for different
+    environments routinely reuse names (``aws_s3_bucket.this``), and matching
+    across them lets one environment's configuration vouch for another's.
+    """
+    for resource in _declared_resources(native_files_node, *rtypes):
+        if resource_presence(resource[3]) is not False:
+            yield resource
+
+
 def address(module, rtype, name, suffix=""):
     """``rtype.name`` for a message, naming the directory outside the root so
     two environments' ``aws_s3_bucket.state`` can be told apart."""
@@ -175,7 +202,7 @@ def iter_resources(native_files_node, *rtypes):
     With no ``rtypes`` it yields every resource. Each ``config`` is a dict of
     one resource instance's attributes/blocks.
     """
-    for _, rtype, name, cfg in iter_module_resources(native_files_node, *rtypes):
+    for _, rtype, name, cfg in _declared_resources(native_files_node, *rtypes):
         yield rtype, name, cfg
 
 
@@ -360,12 +387,48 @@ def points_at(cfg, attr, rtype, name, literal_names=()):
     value = cfg.get(attr)
     if correlates(value, rtype, name, literal_names):
         return True
-    for_each = cfg.get("for_each")
-    return (
-        isinstance(value, str) and "each." in value and isinstance(for_each, str)
-        and re.search(r"(?<![\w.-]){}\.{}(?![\w-])".format(re.escape(rtype), re.escape(name)), for_each)
-        is not None
-    )
+    return isinstance(value, str) and "each." in value and _mentions(cfg.get("for_each"), rtype, name)
+
+
+def _mentions(value, rtype, name):
+    return isinstance(value, str) and re.search(
+        r"(?<![\w.-]){}\.{}(?![\w-])".format(re.escape(rtype), re.escape(name)), value) is not None
+
+
+def attached_to(candidates, attr, target, literal_names=()):
+    """Yield ``(name, config, certain)`` for each candidate whose ``attr`` points
+    at ``target``, both as ``iter_module_resources`` tuples.
+
+    ``certain`` is False when the candidate has a ``count`` or ``for_each`` that
+    could leave the target without it: one that needs Terraform to evaluate, and
+    is neither the target's own condition nor written in terms of the target.
+    """
+    module, rtype, name, cfg = target
+    for m, _, cname, ccfg in candidates:
+        if m != module or not points_at(ccfg, attr, rtype, name, literal_names):
+            continue
+        yield cname, ccfg, resource_presence(ccfg) is True or any(
+            key in ccfg and (ccfg[key] == cfg.get(key) or _mentions(ccfg[key], rtype, name))
+            for key in ("count", "for_each"))
+
+
+def report(c, failures, setting, unverified):
+    """Record one failure per message, then the resources whose ``setting``
+    depends on a condition we can't evaluate.
+
+    Those skip the check, as in aws-s3-access-logging. ``c.skip`` clears earlier
+    failures, so next to a failure they are reported as one more.
+    """
+    for message in failures:
+        c.fail(message)
+    if unverified:
+        message = (
+            "UNVERIFIED: {} for {} comes from a resource whose count or for_each only "
+            "Terraform can evaluate.".format(setting, ", ".join(unverified)))
+        if failures:
+            c.fail(message)
+        else:
+            c.skip(message)
 
 
 def dynamic_blocks(cfg, key):

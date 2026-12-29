@@ -1,7 +1,7 @@
 """Require S3 buckets to have versioning enabled."""
 
 from lunar_policy import Check
-from helpers import iter_module_resources, points_at, block, truthy, address
+from helpers import iter_module_resources, attached_to, block, truthy, address, report
 
 
 def object_lock_on(bcfg):
@@ -28,36 +28,37 @@ def main(node=None):
         versionings = list(iter_module_resources(native, "aws_s3_bucket_versioning"))
         locks = list(iter_module_resources(native, "aws_s3_bucket_object_lock_configuration"))
 
-        for module, _, bname, bcfg in buckets:
-            names = (bcfg.get("bucket"),)
-            if any(truthy(v.get("enabled", False)) for v in block(bcfg, "versioning")):
-                continue
-            if object_lock_on(bcfg) or any(
-                m == module and points_at(lk, "bucket", "aws_s3_bucket", bname, names)
-                for m, _, _, lk in locks
-            ):
+        failures, unverified = [], []
+        for target in buckets:
+            module, _, bname, bcfg = target
+            bucket, names = address(module, "aws_s3_bucket", bname), (bcfg.get("bucket"),)
+            if object_lock_on(bcfg) or any(truthy(v.get("enabled", False)) for v in block(bcfg, "versioning")):
                 continue
 
             statuses = [
-                (vname, vc.get("status"))
-                for m, _, vname, vcfg in versionings
-                if m == module and points_at(vcfg, "bucket", "aws_s3_bucket", bname, names)
+                (vname, vc.get("status"), certain)
+                for vname, vcfg, certain in attached_to(versionings, "bucket", target, names)
                 for vc in block(vcfg, "versioning_configuration")
             ]
-            if any(status == "Enabled" for _, status in statuses):
+            enabling = [certain for _, status, certain in statuses if status == "Enabled"]
+            enabling += [certain for _, _, certain in attached_to(locks, "bucket", target, names)]
+            if True in enabling:
                 continue
 
-            if statuses:
-                vname, status = statuses[0]
-                c.fail(
+            if enabling:
+                unverified.append(bucket)
+            elif statuses:
+                vname, status, _ = statuses[0]
+                failures.append(
                     "{} has versioning status {} (aws_s3_bucket_versioning.{}). "
-                    "Set status = \"Enabled\".".format(address(module, "aws_s3_bucket", bname), _show(status), vname)
+                    "Set status = \"Enabled\".".format(bucket, _show(status), vname)
                 )
             else:
-                c.fail(
+                failures.append(
                     "{} does not enable versioning. Add an aws_s3_bucket_versioning "
-                    "with status = \"Enabled\".".format(address(module, "aws_s3_bucket", bname))
+                    "with status = \"Enabled\".".format(bucket)
                 )
+        report(c, failures, "versioning", unverified)
     return c
 
 

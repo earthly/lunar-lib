@@ -3,7 +3,9 @@
 from fnmatch import fnmatchcase
 
 from lunar_policy import Check, variable_or_default
-from helpers import iter_module_resources, points_at, block, truthy, parse_list_input, address, not_true_reason
+from helpers import (
+    iter_module_resources, attached_to, block, truthy, parse_list_input, address, not_true_reason, report,
+)
 
 
 def in_scope(bname, bcfg, patterns):
@@ -27,33 +29,37 @@ def main(node=None):
             c.skip("No buckets configured in object_lock_buckets")
 
         buckets = [
-            (module, bname, bcfg)
-            for module, _, bname, bcfg in iter_module_resources(native, "aws_s3_bucket")
-            if in_scope(bname, bcfg, patterns)
+            target for target in iter_module_resources(native, "aws_s3_bucket")
+            if in_scope(target[2], target[3], patterns)
         ]
         if not buckets:
             c.skip("No S3 buckets match object_lock_buckets")
 
         locks = list(iter_module_resources(native, "aws_s3_bucket_object_lock_configuration"))
-        for module, bname, bcfg in buckets:
+        failures, unverified = [], []
+        for target in buckets:
+            module, _, bname, bcfg = target
+            bucket = address(module, "aws_s3_bucket", bname)
             if truthy(bcfg.get("object_lock_enabled", False)):
                 continue
             if any(ol.get("object_lock_enabled") == "Enabled" for ol in block(bcfg, "object_lock_configuration")):
                 continue  # legacy inline block
-            names = (bcfg.get("bucket"),)
-            if any(
-                m == module
-                and points_at(lk, "bucket", "aws_s3_bucket", bname, names)
-                and lk.get("object_lock_enabled", "Enabled") == "Enabled"  # the only valid value, and the default
-                for m, _, _, lk in locks
-            ):
+            locking = [
+                certain for _, lk, certain in attached_to(locks, "bucket", target, (bcfg.get("bucket"),))
+                if lk.get("object_lock_enabled", "Enabled") == "Enabled"  # the only valid value, and the default
+            ]
+            if True in locking:
+                continue
+            if locking:
+                unverified.append(bucket)
                 continue
             why = ("does not enable Object Lock" if "object_lock_enabled" not in bcfg
                    else not_true_reason(bcfg, "object_lock_enabled"))
-            c.fail(
+            failures.append(
                 "{} matches object_lock_buckets but {}. Set object_lock_enabled = true or add an "
-                "aws_s3_bucket_object_lock_configuration.".format(address(module, "aws_s3_bucket", bname), why)
+                "aws_s3_bucket_object_lock_configuration.".format(bucket, why)
             )
+        report(c, failures, "Object Lock", unverified)
     return c
 
 

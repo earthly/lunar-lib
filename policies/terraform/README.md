@@ -66,13 +66,16 @@ The checks below are AWS resource security guardrails relevant to SOC 2 (tagged 
 | `aws-iam-no-wildcard-actions` | IAM policies grant no wildcard actions | Allow of `*` or `service:*`, or Allow with `NotAction` |
 | `aws-iam-passrole-scoped` | `iam:PassRole` is scoped to specific roles | `iam:PassRole` allowed on `*`, on every role (`role/*`), or through `NotResource` |
 
-### How the AWS checks read Terraform
+### How conditions and policy documents are read
 
-- Split S3 resources (`aws_s3_bucket_versioning`, `aws_s3_bucket_policy`, …) and the legacy inline blocks on `aws_s3_bucket` both count. They are matched to their bucket by reference, by bucket name, or through `for_each` over the bucket resource, within the same directory (Terraform module) only.
-- Policy documents are read from heredoc JSON, `jsonencode()`, `aws_iam_policy_document` data sources (including `source_policy_documents` / `override_policy_documents`) and locals.
-- Anything Terraform has to evaluate (`file()`, variables, functions such as `concat()`, `dynamic` blocks) can't be checked statically. The checks that forbid something (the IAM checks) don't fail on it; the checks that require something fail and say why.
-- IAM checks cover permission policies (`aws_iam_policy`, role/user/group policies, `inline_policy`). Trust policies, and `aws_iam_policy` resources used as a permissions boundary, are not grants and are skipped. So are attached AWS-managed policies, whose documents aren't in the repository.
-- `allowed-resource-types` checks `resource` blocks only. Resources created inside a module that comes from outside the repository aren't visible to it.
+These rules cover `aws-s3-versioning-enabled`, `aws-s3-deny-insecure-transport`, `aws-s3-abort-incomplete-multipart`, `aws-s3-object-lock-enabled`, `aws-dynamodb-deletion-protection`, both `aws-secretsmanager-*` checks, `aws-iam-no-wildcard-actions` and `aws-iam-passrole-scoped`.
+
+- **Split and inline S3 settings both count.** `aws_s3_bucket_versioning`, `aws_s3_bucket_policy` and the like are matched to their bucket by reference, by bucket name, or through `for_each` over the bucket, within one directory (Terraform module).
+- **A resource with `count = 0` or an empty `for_each` is ignored**, including by `allowed-resource-types`. When a setting sits behind a condition its bucket or secret doesn't share (`count = var.versioning ? 1 : 0`), the check reports `SKIPPED` with an `UNVERIFIED` message.
+- **Policy documents** are read from heredoc JSON, `jsonencode()`, `aws_iam_policy_document` (including `source_policy_documents` and `override_policy_documents`) and locals.
+- **Values only Terraform can evaluate**, such as `file()`, variables and `dynamic` blocks, never fail the IAM checks. The checks that require a setting fail and say why.
+- **IAM checks cover permission policies**: `aws_iam_policy`, role, user and group policies, and `inline_policy`. They skip trust policies, policies used only as a permissions boundary, and AWS-managed policies, whose documents aren't in the repository.
+- **`allowed-resource-types` checks `resource` blocks**, so it can't see resources inside a module sourced from outside the repository.
 
 The load balancer checks also read Kubernetes Ingresses the AWS Load Balancer Controller manages (`kubernetes_ingress_v1` / `kubernetes_ingress`). Ingresses that share an `alb.ingress.kubernetes.io/group.name` are one ALB, and the scheme defaults to `internal`. Annotations written as `merge(local.<name>, {...})` are resolved against the module's `locals`; a value the policy can't resolve statically never fails a check.
 
@@ -105,6 +108,7 @@ policies:
       - module-versions-pinned
       - remote-backend
       - min-provider-versions
+      - allowed-resource-types
       - aws-alb-waf-enabled
       - aws-cloudtrail-multi-region
       - aws-security-group-no-public-postgres
@@ -139,6 +143,15 @@ policies:
       - aws-cloudtrail-kms-encryption
       - aws-tls-policy-approved
       - aws-stateful-backup-configured
+      - aws-s3-versioning-enabled
+      - aws-s3-deny-insecure-transport
+      - aws-s3-abort-incomplete-multipart
+      - aws-s3-object-lock-enabled
+      - aws-dynamodb-deletion-protection
+      - aws-secretsmanager-rotation-enabled
+      - aws-secretsmanager-block-public-policy
+      - aws-iam-no-wildcard-actions
+      - aws-iam-passrole-scoped
     # with:
     #   required_backend_types: "s3,gcs,remote"  # Restrict allowed backend types
     #   min_provider_versions: '{"aws": "5.0", "random": "3.0"}'  # Enforce minimum versions

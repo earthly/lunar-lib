@@ -2,7 +2,7 @@
 
 from lunar_policy import Check
 from helpers import (
-    iter_module_resources, points_at, block, dynamic_blocks, as_int, truthy, is_interpolated, address,
+    iter_module_resources, attached_to, block, dynamic_blocks, as_int, truthy, is_interpolated, address, report,
 )
 
 
@@ -77,30 +77,35 @@ def main(node=None):
 
         configs = list(iter_module_resources(native, "aws_s3_bucket_lifecycle_configuration"))
 
-        for module, _, bname, bcfg in buckets:
-            names = (bcfg.get("bucket"),)
-            mine = [lcfg for m, _, _, lcfg in configs
-                    if m == module and points_at(lcfg, "bucket", "aws_s3_bucket", bname, names)]
-            rules = [(r.get("id"), _legacy_rule(r)) for r in block(bcfg, "lifecycle_rule")]
-            rules.extend((r.get("id"), _split_rule(r)) for lcfg in mine for r in block(lcfg, "rule"))
+        failures, unverified = [], []
+        for target in buckets:
+            module, _, bname, bcfg = target
+            bucket = address(module, "aws_s3_bucket", bname)
+            mine = list(attached_to(configs, "bucket", target, (bcfg.get("bucket"),)))
+            rules = [(r.get("id"), _legacy_rule(r), True) for r in block(bcfg, "lifecycle_rule")]
+            rules.extend((r.get("id"), _split_rule(r), certain) for _, lcfg, certain in mine for r in block(lcfg, "rule"))
 
-            if any(aborts and gap is None for _, (aborts, gap) in rules):
+            covering = [certain for _, (aborts, gap), certain in rules if aborts and gap is None]
+            if True in covering:
+                continue
+            if covering:
+                unverified.append(bucket)
                 continue
 
-            near = [(rid, gap) for rid, (aborts, gap) in rules if aborts]
+            near = [(rid, gap) for rid, (aborts, gap), _ in rules if aborts]
             detail = ""
             if near:
                 rid, gap = near[0]
                 label = "rule \"{}\"".format(rid) if isinstance(rid, str) and rid else "its abort rule"
                 detail = " ({} {})".format(label, gap)
-            elif dynamic_blocks(bcfg, "lifecycle_rule") or any(dynamic_blocks(lc, "rule") for lc in mine):
+            elif dynamic_blocks(bcfg, "lifecycle_rule") or any(dynamic_blocks(lcfg, "rule") for _, lcfg, _ in mine):
                 detail = " (its rules come from a dynamic block, which can't be read without running Terraform)"
-            c.fail(
+            failures.append(
                 "{} has no enabled lifecycle rule that aborts incomplete multipart "
                 "uploads across the whole bucket{}. Add a rule with "
-                "abort_incomplete_multipart_upload and an empty filter.".format(
-                    address(module, "aws_s3_bucket", bname), detail)
+                "abort_incomplete_multipart_upload and an empty filter.".format(bucket, detail)
             )
+        report(c, failures, "the abort rule", unverified)
     return c
 
 
