@@ -282,11 +282,16 @@ def correlates(value, rtype, name, literal_names=()):
     """True if an argument such as ``bucket`` points at ``rtype.name``.
 
     A reference (``aws_s3_bucket.logs.id``) matches, and so does a string equal
-    to one of the resource's own names (``bucket = "acme-logs"`` on both).
+    to one of the resource's own names (``bucket = "acme-logs"`` on both). A
+    name built from ``each.``, ``count.`` or ``self.`` means something different
+    in every resource that writes it, so equal text proves nothing.
     """
     if references(value, rtype, name):
         return True
-    return isinstance(value, str) and value != "" and value in literal_names
+    return (
+        isinstance(value, str) and value != "" and value in literal_names
+        and re.search(r"(?<![\w.])(each|count|self)\.", value) is None
+    )
 
 
 def points_at(cfg, attr, rtype, name, literal_names=()):

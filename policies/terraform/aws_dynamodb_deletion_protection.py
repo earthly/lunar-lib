@@ -6,7 +6,7 @@ against `terraform destroy` and does nothing about a delete from anywhere else.
 """
 
 from lunar_policy import Check
-from helpers import iter_module_resources, block, truthy, not_true_reason, address
+from helpers import iter_module_resources, block, dynamic_blocks, truthy, not_true_reason, address
 
 _ATTR = "deletion_protection_enabled"
 
@@ -32,6 +32,13 @@ def main(node=None):
                     offenders.append("{} {}".format(
                         address(module, rtype, name, " replica in {}".format(replica.get("region_name", "?"))),
                         not_true_reason(replica, _ATTR)))
+            # Replicas a dynamic block generates all take its content's setting.
+            for d in dynamic_blocks(cfg, "replica"):
+                for content in block(d, "content"):
+                    if not truthy(content.get(_ATTR, False)):
+                        offenders.append("{} {}".format(
+                            address(module, rtype, name, " replicas from a dynamic block"),
+                            not_true_reason(content, _ATTR)))
 
         for offender in offenders:
             c.fail("{}. Set {} = true.".format(offender, _ATTR))

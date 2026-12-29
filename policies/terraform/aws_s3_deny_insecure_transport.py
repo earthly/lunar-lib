@@ -1,53 +1,69 @@
 """Require S3 bucket policies to deny requests that do not use TLS."""
 
 from lunar_policy import Check
-from helpers import iter_module_resources, points_at, address
+from helpers import iter_module_resources, points_at, address, is_interpolated
 from policy_documents import ModuleIndex, resolve
 
-
-def _everyone(principal):
-    if isinstance(principal, str):
-        return principal.strip() == "*"
-    if isinstance(principal, dict):
-        aws = principal.get("AWS")
-        return any(isinstance(p, str) and p.strip() == "*" for p in (aws if isinstance(aws, list) else [aws]))
-    return False
+YES, NO, UNKNOWN = "yes", "no", "unknown"
 
 
-def _insecure_transport_only(condition):
-    """The condition is exactly Bool/BoolIfExists aws:SecureTransport = false.
+def _listed(value):
+    return value if isinstance(value, list) else [value]
 
-    Conditions are ANDed, so any further key would narrow the deny and let
-    some plaintext requests through.
-    """
+
+def _verdict(ok, *values):
+    """YES if ``ok``; UNKNOWN if any value is an expression that might make it so."""
+    if ok:
+        return YES
+    return UNKNOWN if any(is_interpolated(v) for v in values) else NO
+
+
+def _principal(st):
+    p = st.principal
+    everyone = (isinstance(p, str) and p.strip() == "*") or (
+        isinstance(p, dict) and any(isinstance(a, str) and a.strip() == "*" for a in _listed(p.get("AWS"))))
+    if st.not_principal is not None:
+        return NO
+    return _verdict(everyone, *([p] if not isinstance(p, dict) else _listed(p.get("AWS"))))
+
+
+def _condition(condition):
+    """Exactly Bool/BoolIfExists aws:SecureTransport = false. Conditions are
+    ANDed, so any further key would narrow the deny and let some plaintext
+    requests through."""
+    if is_interpolated(condition):
+        return UNKNOWN
     if not isinstance(condition, dict) or len(condition) != 1:
-        return False
+        return NO
     (operator, keys), = condition.items()
-    if str(operator).lower() not in ("bool", "boolifexists"):
-        return False
-    if not isinstance(keys, dict) or len(keys) != 1:
-        return False
+    if is_interpolated(operator) or is_interpolated(keys):
+        return UNKNOWN
+    if str(operator).lower() not in ("bool", "boolifexists") or not isinstance(keys, dict) or len(keys) != 1:
+        return NO
     (key, value), = keys.items()
-    if str(key).lower() != "aws:securetransport":  # condition keys are case-insensitive
-        return False
-    values = value if isinstance(value, list) else [value]
-    return any(v is False or (isinstance(v, str) and v.strip().lower() == "false") for v in values)
+    if is_interpolated(key):
+        return UNKNOWN
+    if key.lower() != "aws:securetransport":  # condition keys are case-insensitive
+        return NO
+    values = _listed(value)
+    return _verdict(any(v is False or (isinstance(v, str) and v.strip().lower() == "false") for v in values), *values)
 
 
-def denies_insecure_transport(st):
-    """A statement shaped like AWS's canonical example: Deny s3:* to everyone
-    on the bucket's objects when aws:SecureTransport is false."""
-    return (
-        st.effect_is("Deny")
-        and st.not_principal is None
-        and _everyone(st.principal)
-        and st.action is not None
-        and any(isinstance(a, str) and a.strip().lower() in ("*", "s3:*") for a in st.action)
-        and st.not_resource is None
-        and st.resource is not None
-        and any(isinstance(r, str) and r.rstrip().endswith("*") for r in st.resource)
-        and _insecure_transport_only(st.condition)
-    )
+def tls_deny(st):
+    """Whether a statement is AWS's canonical deny: Deny s3:* to everyone on
+    the bucket's objects when aws:SecureTransport is false."""
+    if st.action is None or st.resource is None or st.not_resource is not None:
+        return NO
+    # A reference to the bucket itself is its bare ARN, which object requests don't match.
+    objects = [r for r in st.resource if not (isinstance(r, str) and "aws_s3_bucket." in r and not r.rstrip().endswith("*"))]
+    parts = [
+        _verdict(st.effect_is("Deny"), st.effect),
+        _principal(st),
+        _verdict(any(isinstance(a, str) and a.strip().lower() in ("*", "s3:*") for a in st.action), *st.action),
+        _verdict(any(isinstance(r, str) and r.rstrip().endswith("*") for r in objects), *objects),
+        _condition(st.condition),
+    ]
+    return NO if NO in parts else UNKNOWN if UNKNOWN in parts else YES
 
 
 def main(node=None):
@@ -84,10 +100,11 @@ def main(node=None):
                 continue
 
             docs = [(label, resolve(value, module, index)) for label, value in policies]
-            if any(denies_insecure_transport(st) for _, doc in docs for st in doc.statements):
+            verdicts = {label: [tls_deny(st) for st in doc.statements] for label, doc in docs}
+            if any(YES in v for v in verdicts.values()):
                 continue
 
-            unread = [label for label, doc in docs if not doc.complete]
+            unread = [label for label, doc in docs if not doc.complete or UNKNOWN in verdicts[label]]
             if unread:
                 c.fail(
                     "{}: the bucket policy in {} can't be fully read without "

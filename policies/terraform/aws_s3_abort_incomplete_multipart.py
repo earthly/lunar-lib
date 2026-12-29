@@ -1,7 +1,9 @@
 """Require S3 buckets to abort incomplete multipart uploads with a lifecycle rule."""
 
 from lunar_policy import Check
-from helpers import iter_module_resources, points_at, block, dynamic_blocks, as_int, truthy, address
+from helpers import (
+    iter_module_resources, points_at, block, dynamic_blocks, as_int, truthy, is_interpolated, address,
+)
 
 
 def _days_set(value):
@@ -20,36 +22,42 @@ _NARROWING = (
 )
 
 
-def _scope(prefix, narrowed):
-    """``None`` if the rule covers the whole bucket, else what narrows it."""
+def _gap(enabled, prefix, narrowed):
+    """Why a rule that aborts uploads doesn't cover the whole bucket, or None."""
+    if enabled is False:
+        return "is disabled"
+    if enabled is None:
+        return "has a status that is not a literal value"
     if narrowed:
-        return narrowed
-    if prefix is None or prefix == "":
-        return None
-    return "prefix \"{}\"".format(prefix)
+        return "is limited to " + narrowed
+    if is_interpolated(prefix):
+        return "has a prefix that is not a literal value"
+    if prefix not in (None, ""):
+        return "is limited to prefix \"{}\"".format(prefix)
+    return None
 
 
 def _legacy_rule(rule):
-    """``(enabled, aborts, scope)`` for an inline aws_s3_bucket lifecycle_rule."""
+    """``(aborts, gap)`` for an inline aws_s3_bucket lifecycle_rule."""
+    enabled = None if is_interpolated(rule.get("enabled")) else truthy(rule.get("enabled", False))
     return (
-        truthy(rule.get("enabled", False)),
         _days_set(rule.get("abort_incomplete_multipart_upload_days")),
-        _scope(rule.get("prefix"), "a tag filter" if rule.get("tags") else None),
+        _gap(enabled, rule.get("prefix"), "a tag filter" if rule.get("tags") else None),
     )
 
 
 def _split_rule(rule):
-    """``(enabled, aborts, scope)`` for an aws_s3_bucket_lifecycle_configuration rule."""
+    """``(aborts, gap)`` for an aws_s3_bucket_lifecycle_configuration rule."""
+    status = rule.get("status")
+    enabled = None if is_interpolated(status) else status == "Enabled"
     aborts = any(_days_set(a.get("days_after_initiation")) for a in block(rule, "abort_incomplete_multipart_upload"))
     filters = block(rule, "filter")
     if filters:
         f = filters[0]
         narrowed = next((phrase for key, phrase in _NARROWING if key in f), None)
-        scope = _scope(f.get("prefix"), narrowed)
-    else:
-        # No filter: the provider sends the deprecated rule prefix, or "".
-        scope = _scope(rule.get("prefix"), None)
-    return rule.get("status") == "Enabled", aborts, scope
+        return aborts, _gap(enabled, f.get("prefix"), narrowed)
+    # No filter: the provider sends the deprecated rule prefix, or "".
+    return aborts, _gap(enabled, rule.get("prefix"), None)
 
 
 def main(node=None):
@@ -76,15 +84,15 @@ def main(node=None):
             rules = [(r.get("id"), _legacy_rule(r)) for r in block(bcfg, "lifecycle_rule")]
             rules.extend((r.get("id"), _split_rule(r)) for lcfg in mine for r in block(lcfg, "rule"))
 
-            if any(enabled and aborts and scope is None for _, (enabled, aborts, scope) in rules):
+            if any(aborts and gap is None for _, (aborts, gap) in rules):
                 continue
 
-            near = [(rid, enabled, scope) for rid, (enabled, aborts, scope) in rules if aborts]
+            near = [(rid, gap) for rid, (aborts, gap) in rules if aborts]
             detail = ""
             if near:
-                rid, enabled, scope = near[0]
+                rid, gap = near[0]
                 label = "rule \"{}\"".format(rid) if isinstance(rid, str) and rid else "its abort rule"
-                detail = " ({} is {})".format(label, "disabled" if not enabled else "limited to " + scope)
+                detail = " ({} {})".format(label, gap)
             elif dynamic_blocks(bcfg, "lifecycle_rule") or any(dynamic_blocks(lc, "rule") for lc in mine):
                 detail = " (its rules come from a dynamic block, which can't be read without running Terraform)"
             c.fail(

@@ -16,7 +16,10 @@ callers can tell them apart with ``helpers.is_interpolated``.
 import json
 import re
 
-from helpers import address, as_blocks, block, hcl_files, is_interpolated, iter_module_resources, references
+from helpers import (
+    address, as_blocks, block, dynamic_blocks, hcl_files, is_interpolated, iter_module_resources,
+    references,
+)
 
 
 # ---------------------------------------------------------------------------
@@ -357,7 +360,8 @@ class Document:
         self.complete = complete
 
 
-UNRESOLVED = Document(complete=False)
+def _unresolved():
+    return Document(complete=False)
 
 
 def _listed(value):
@@ -382,14 +386,14 @@ def _json_statement(st):
 
 def _json_document(doc):
     if not isinstance(doc, dict):
-        return UNRESOLVED
+        return _unresolved()
     statements = doc.get("Statement")
     if statements is None:
         return Document()
     if isinstance(statements, dict):
         statements = [statements]
     if not isinstance(statements, list):
-        return UNRESOLVED  # the statement list is itself an expression
+        return _unresolved()  # the statement list is itself an expression
     out = [_json_statement(st) for st in statements if isinstance(st, dict)]
     return Document(out, complete=len(out) == len(statements))
 
@@ -502,11 +506,11 @@ def _inline_locals(value, module, index, depth):
 def resolve(value, module, index, depth=0):
     """Resolve a ``policy`` argument to a ``Document``."""
     if depth > _MAX_DEPTH or value is None:
-        return UNRESOLVED
+        return _unresolved()
     if isinstance(value, dict):
         return _json_document(value)
     if not isinstance(value, str):
-        return UNRESOLVED
+        return _unresolved()
 
     text = value.strip()
     if text in ("", "{}"):
@@ -515,41 +519,42 @@ def resolve(value, module, index, depth=0):
         try:
             return _json_document(json.loads(text))
         except ValueError:
-            return UNRESOLVED
+            return _unresolved()
 
     m = _JSONENCODE.match(text)
     if m:
         try:
             doc = parse_hcl_value(m.group(1))
         except Exception:  # one odd policy must not error the whole check
-            return UNRESOLVED
+            return _unresolved()
         if isinstance(doc, str):  # jsonencode(local.doc)
             name = _local_name(doc)
             doc = _MISSING if name is None else index.local(module, name)
             if doc is _MISSING or isinstance(doc, str):
-                return UNRESOLVED
+                return _unresolved()
         return _json_document(_inline_locals(doc, module, index, depth + 1))
 
     name = _local_name(text)
     if name is not None:
         found = index.local(module, name)
-        return UNRESOLVED if found is _MISSING else resolve(found, module, index, depth + 1)
+        return _unresolved() if found is _MISSING else resolve(found, module, index, depth + 1)
     parts = _traversal(text)
     if not parts:
-        return UNRESOLVED
+        return _unresolved()
     if (len(parts) == 4 and parts[0] == "data" and parts[1] == "aws_iam_policy_document"
             and parts[3] in ("json", "minified_json")):
         cfgs = index.data(module, "aws_iam_policy_document", parts[2])
         if len(cfgs) != 1:
-            return UNRESOLVED
+            return _unresolved()
         return _data_document(cfgs[0], module, index, depth + 1)
-    return UNRESOLVED
+    return _unresolved()
 
 
 def _data_document(cfg, module, index, depth):
     """Statements an aws_iam_policy_document renders, merging source and
     override documents as the provider does: a later statement with the same
     non-empty sid replaces an earlier one in place."""
+    cfg = _inline_locals(cfg, module, index, depth)  # actions = local.admin_actions, and the like
     merged = []
     complete = [True]
 
@@ -580,10 +585,8 @@ def _data_document(cfg, module, index, depth):
     add_documents(cfg.get("source_policy_documents"))
     add_documents(_listed(cfg.get("source_json")))
     own = [_data_statement(b) for b in block(cfg, "statement")]
-    dynamic = cfg.get("dynamic")
-    if isinstance(dynamic, dict):
-        for d in as_blocks(dynamic.get("statement")):
-            own.extend(_data_statement(b) for b in block(d, "content"))
+    for d in dynamic_blocks(cfg, "statement"):
+        own.extend(_data_statement(b) for b in block(d, "content"))
     add(own)
     add_documents(cfg.get("override_policy_documents"))
     add_documents(_listed(cfg.get("override_json")))
@@ -600,18 +603,14 @@ _POLICY_TYPES = ("aws_iam_policy", "aws_iam_role_policy", "aws_iam_user_policy",
 def identity_policies(native_files_node):
     """Yield ``(label, module, policy)`` for every IAM permissions policy.
 
-    Permissions boundaries are left out: a boundary caps what a role or user
-    may be granted and grants nothing itself, so service wildcards in one are
-    the expected shape rather than a finding.
+    A policy used only as a permissions boundary is left out: a boundary caps
+    what a role or user may be granted and grants nothing itself, so service
+    wildcards in one are the expected shape rather than a finding. One that is
+    also attached somewhere is a grant and stays in.
     """
-    boundaries = [
-        (module, cfg.get("permissions_boundary"))
-        for module, _, _, cfg in iter_module_resources(native_files_node, "aws_iam_role", "aws_iam_user")
-        if cfg.get("permissions_boundary")
-    ]
-
+    uses = list(_policy_uses(native_files_node))
     for module, rtype, name, cfg in iter_module_resources(native_files_node, *_POLICY_TYPES):
-        if rtype == "aws_iam_policy" and _is_boundary(module, name, cfg, boundaries):
+        if rtype == "aws_iam_policy" and _only_a_boundary(module, name, cfg, uses):
             continue
         yield address(module, rtype, name), module, cfg.get("policy")
 
@@ -622,17 +621,69 @@ def identity_policies(native_files_node):
             yield address(module, "aws_iam_role", name, " inline_policy"), module, inline.get("policy")
 
 
-def _is_boundary(module, name, cfg, boundaries):
-    policy_name = cfg.get("name")
-    for m, ref in boundaries:
-        if m != module:
-            continue
-        if references(ref, "aws_iam_policy", name):
-            return True
-        if (isinstance(policy_name, str) and policy_name and isinstance(ref, str)
-                and not is_interpolated(ref) and ref.endswith("/" + policy_name)):
-            return True
-    return False
+_ATTACHMENT_KEYS = ("policy_arn", "policy_arns", "managed_policy_arns")
+
+
+def _strings(value):
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, list):
+        for v in value:
+            yield from _strings(v)
+    elif isinstance(value, dict):
+        for v in value.values():
+            yield from _strings(v)
+
+
+def _policy_uses(native_files_node):
+    """``(module, key, is_boundary, text)`` for every resource or module-call
+    argument that could name an IAM policy."""
+    for module, raw in hcl_files(native_files_node):
+        calls = []
+        resources = raw.get("resource")
+        if isinstance(resources, dict):
+            for named in resources.values():
+                if isinstance(named, dict):
+                    calls.extend((cfg, False) for cfgs in named.values() for cfg in as_blocks(cfgs))
+        modules = raw.get("module")
+        if isinstance(modules, dict):
+            calls.extend((cfg, True) for cfgs in modules.values() for cfg in as_blocks(cfgs))
+        for cfg, is_module_call in calls:
+            for key, value in cfg.items():
+                if key == "depends_on":
+                    continue
+                # A module passes a boundary on under its own name, e.g. role_permissions_boundary_arn.
+                boundary = key == "permissions_boundary" or (is_module_call and "permissions_boundary" in key)
+                for text in _strings(value):
+                    if "aws_iam_policy." in text or ":policy/" in text:
+                        yield module, key, boundary, text
+
+
+def _arn_names(text, tail):
+    """``text`` is a policy ARN ending in ``tail`` (``/<path><name>``). The
+    account may be an expression; the path and name must be literal."""
+    m = re.search(r":policy(/[^:]*)\Z", text.strip())
+    return bool(m) and not is_interpolated(m.group(1)) and m.group(1) == tail
+
+
+def _only_a_boundary(module, name, cfg, uses):
+    policy_name, path = cfg.get("name"), cfg.get("path", "/")
+    tail = None
+    if (isinstance(policy_name, str) and policy_name and not is_interpolated(policy_name)
+            and isinstance(path, str) and path.startswith("/") and path.endswith("/")
+            and not is_interpolated(path)):
+        tail = path + policy_name
+
+    boundary = granted = False
+    for m, key, is_boundary, text in uses:
+        named = (m == module and references(text, "aws_iam_policy", name)) or (
+            tail is not None and _arn_names(text, tail) and (is_boundary or key in _ATTACHMENT_KEYS))
+        if named:
+            if is_boundary:
+                boundary = True
+            else:
+                granted = True
+    return boundary and not granted
 
 
 def action_matches(pattern, action):

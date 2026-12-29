@@ -1186,6 +1186,28 @@ resource "aws_s3_bucket_versioning" "buckets2" {
 }''')
         self.assertEqual(st, CheckStatus.FAIL)
 
+    def test_each_key_names_do_not_match_across_resources(self):
+        # "${each.key}" means a different thing in each resource that writes it.
+        st, msg = self.check('''
+resource "aws_s3_bucket" "logs" {
+  for_each = toset(["a-logs"])
+  bucket   = each.key
+}
+resource "aws_s3_bucket" "data" {
+  for_each = toset(["a-data"])
+  bucket   = each.key
+}
+resource "aws_s3_bucket_versioning" "data" {
+  for_each = aws_s3_bucket.data
+  bucket   = each.key
+  versioning_configuration {
+    status = "Enabled"
+  }
+}''')
+        self.assertEqual(st, CheckStatus.FAIL)
+        self.assertIn("aws_s3_bucket.logs does not enable versioning", msg)
+        self.assertNotIn("aws_s3_bucket.data does not", msg)
+
     def test_versioning_in_a_sibling_file_of_the_same_module_counts(self):
         st, _ = run(aws_s3_versioning_enabled, hcl({
             "infra/buckets.tf": BUCKET,
@@ -1405,7 +1427,7 @@ resource "aws_s3_bucket_policy" "data" {
 
     def test_deny_on_the_bucket_arn_alone_fails(self):
         # Object requests do not match the bucket ARN, so they stay allowed.
-        st, _ = self.check(self.policy('''{
+        st, msg = self.check(self.policy('''{
       Effect    = "Deny"
       Principal = "*"
       Action    = "s3:*"
@@ -1413,6 +1435,7 @@ resource "aws_s3_bucket_policy" "data" {
       Condition = { Bool = { "aws:SecureTransport" = "false" } }
     }'''))
         self.assertEqual(st, CheckStatus.FAIL)
+        self.assertIn("does not deny", msg)
 
     def test_deny_narrowed_by_a_second_condition_fails(self):
         # Conditions are ANDed: plaintext requests from the endpoint get through.
@@ -1447,6 +1470,45 @@ resource "aws_s3_bucket_policy" "data" {
       Condition = { Bool = { "aws:SecureTransport" = "false" } }
     }'''))
         self.assertEqual(st, CheckStatus.FAIL)
+
+    def test_deny_whose_resources_come_from_a_local_passes(self):
+        st, _ = self.check(BUCKET + '''
+locals {
+  data_bucket_resources = [aws_s3_bucket.data.arn, "${aws_s3_bucket.data.arn}/*"]
+}
+data "aws_iam_policy_document" "tls" {
+  statement {
+    effect    = "Deny"
+    actions   = ["s3:*"]
+    resources = local.data_bucket_resources
+    principals {
+      type        = "*"
+      identifiers = ["*"]
+    }
+    condition {
+      test     = "Bool"
+      variable = "aws:SecureTransport"
+      values   = ["false"]
+    }
+  }
+}
+resource "aws_s3_bucket_policy" "data" {
+  bucket = aws_s3_bucket.data.id
+  policy = data.aws_iam_policy_document.tls.json
+}''')
+        self.assertEqual(st, CheckStatus.PASS)
+
+    def test_deny_with_resources_from_a_variable_is_unverifiable_not_missing(self):
+        st, msg = self.check(self.policy('''{
+      Effect    = "Deny"
+      Principal = "*"
+      Action    = "s3:*"
+      Resource  = var.bucket_resources
+      Condition = { Bool = { "aws:SecureTransport" = "false" } }
+    }'''))
+        self.assertEqual(st, CheckStatus.FAIL)
+        self.assertIn("can't be verified", msg)
+        self.assertNotIn("does not deny", msg)
 
     def test_canonical_statement_with_allow_fails(self):
         st, _ = self.check(self.policy('''{
@@ -1669,6 +1731,33 @@ resource "aws_s3_bucket" "data" {
         self.assertEqual(st, CheckStatus.FAIL)
         self.assertIn("rules come from a dynamic block", msg)
 
+    def test_status_from_a_variable_is_reported_as_unknown_not_disabled(self):
+        st, msg = self.check(self.lifecycle('''
+  rule {
+    id     = "abort-mpu"
+    status = var.lifecycle_enabled ? "Enabled" : "Disabled"
+    filter {}
+    abort_incomplete_multipart_upload {
+      days_after_initiation = 7
+    }
+  }'''))
+        self.assertEqual(st, CheckStatus.FAIL)
+        self.assertIn('rule "abort-mpu" has a status that is not a literal value', msg)
+        self.assertNotIn("disabled", msg)
+
+    def test_legacy_enabled_from_a_variable_is_reported_as_unknown(self):
+        st, msg = self.check('''
+resource "aws_s3_bucket" "data" {
+  bucket = "acme-data"
+  lifecycle_rule {
+    id                                     = "abort-mpu"
+    enabled                                = var.lifecycle_enabled
+    abort_incomplete_multipart_upload_days = 7
+  }
+}''')
+        self.assertEqual(st, CheckStatus.FAIL)
+        self.assertIn("has a status that is not a literal value", msg)
+
     def test_zero_days_does_not_count(self):
         st, _ = self.check(self.lifecycle('''
   rule {
@@ -1847,6 +1936,28 @@ resource "aws_dynamodb_table" "orders" {
   }''')
         self.assertEqual(st, CheckStatus.PASS)
 
+    def test_unprotected_dynamic_replicas_fail(self):
+        st, msg = self.check(self.TABLE % '''deletion_protection_enabled = true
+  dynamic "replica" {
+    for_each = ["us-west-2", "eu-west-1"]
+    content {
+      region_name = replica.value
+    }
+  }''')
+        self.assertEqual(st, CheckStatus.FAIL)
+        self.assertIn("replicas from a dynamic block does not set deletion_protection_enabled", msg)
+
+    def test_protected_dynamic_replicas_pass(self):
+        st, _ = self.check(self.TABLE % '''deletion_protection_enabled = true
+  dynamic "replica" {
+    for_each = var.replica_regions
+    content {
+      region_name                 = replica.value
+      deletion_protection_enabled = true
+    }
+  }''')
+        self.assertEqual(st, CheckStatus.PASS)
+
     def test_table_replica_resource_is_checked(self):
         st, msg = self.check(self.TABLE % "deletion_protection_enabled = true" + '''
 resource "aws_dynamodb_table_replica" "orders_west" {
@@ -1922,6 +2033,18 @@ resource "aws_secretsmanager_secret" "db" {
   }
 }''')
         self.assertEqual(st, CheckStatus.PASS)
+
+    def test_pre_v5_inline_rules_without_a_lambda_fail(self):
+        # Provider v4 only called RotateSecret when rotation_lambda_arn was set.
+        st, msg = self.check('''
+resource "aws_secretsmanager_secret" "db" {
+  name = "prod/db"
+  rotation_rules {
+    automatically_after_days = 30
+  }
+}''')
+        self.assertEqual(st, CheckStatus.FAIL)
+        self.assertIn("sets rotation_rules without rotation_lambda_arn", msg)
 
     def test_secret_without_rotation_fails(self):
         st, msg = self.check(SECRET)
@@ -2174,6 +2297,85 @@ resource "aws_iam_role_policy" "app" {
         st, _ = self.check(self.BOUNDARY.replace(
             "aws_iam_policy.boundary.arn", '"arn:aws:iam::123456789012:policy/boundary"'))
         self.assertEqual(st, CheckStatus.SKIPPED)
+
+    def test_boundary_named_by_arn_from_another_directory_is_not_a_grant(self):
+        st, _ = run(aws_iam_no_wildcard_actions, hcl({
+            "iam/boundaries/main.tf": '''
+resource "aws_iam_policy" "boundary" {
+  name   = "boundary"
+  policy = jsonencode({ Statement = [{ Effect = "Allow", Action = "s3:*", Resource = "*" }] })
+}''',
+            "services/app/main.tf": '''
+resource "aws_iam_role" "app" {
+  name                 = "app"
+  assume_role_policy   = data.aws_iam_policy_document.trust.json
+  permissions_boundary = "arn:aws:iam::123456789012:policy/boundary"
+}''',
+        }))
+        self.assertEqual(st, CheckStatus.SKIPPED)
+
+    def test_boundary_arn_with_an_interpolated_account_is_not_a_grant(self):
+        st, _ = self.check(self.BOUNDARY.replace(
+            "aws_iam_policy.boundary.arn",
+            '"arn:aws:iam::${data.aws_caller_identity.current.account_id}:policy/boundary"'))
+        self.assertEqual(st, CheckStatus.SKIPPED)
+
+    def test_boundary_passed_to_a_module_is_not_a_grant(self):
+        st, _ = self.check('''
+resource "aws_iam_policy" "boundary" {
+  name   = "boundary"
+  policy = jsonencode({ Statement = [{ Effect = "Allow", Action = "s3:*", Resource = "*" }] })
+}
+module "app_role" {
+  source                        = "terraform-aws-modules/iam/aws//modules/iam-role"
+  version                       = "6.0.0"
+  role_permissions_boundary_arn = aws_iam_policy.boundary.arn
+}''')
+        self.assertEqual(st, CheckStatus.SKIPPED)
+
+    def test_boundary_that_is_also_attached_is_a_grant(self):
+        st, msg = self.check(self.BOUNDARY + '''
+resource "aws_iam_role_policy_attachment" "app" {
+  role       = aws_iam_role.app.name
+  policy_arn = aws_iam_policy.boundary.arn
+}''')
+        self.assertEqual(st, CheckStatus.FAIL)
+        self.assertIn('aws_iam_policy.boundary allows "s3:*"', msg)
+
+    def test_same_name_boundary_on_another_path_does_not_exempt_a_grant(self):
+        st, msg = run(aws_iam_no_wildcard_actions, hcl({
+            "accounts/sandbox/main.tf": '''
+resource "aws_iam_role" "dev" {
+  name                 = "dev"
+  assume_role_policy   = data.aws_iam_policy_document.trust.json
+  permissions_boundary = "arn:aws:iam::111111111111:policy/boundaries/developer"
+}''',
+            "accounts/prod/iam.tf": '''
+resource "aws_iam_policy" "developer" {
+  name   = "developer"
+  policy = jsonencode({ Statement = [{ Effect = "Allow", Action = ["s3:*", "iam:*"], Resource = "*" }] })
+}''',
+        }))
+        self.assertEqual(st, CheckStatus.FAIL)
+        self.assertIn("aws_iam_policy.developer (accounts/prod)", msg)
+
+    def test_actions_from_a_local_in_a_policy_document_are_read(self):
+        st, msg = self.check('''
+locals {
+  admin_actions = ["s3:*", "iam:*"]
+}
+data "aws_iam_policy_document" "admin" {
+  statement {
+    actions   = local.admin_actions
+    resources = ["*"]
+  }
+}
+resource "aws_iam_policy" "admin" {
+  name   = "admin"
+  policy = data.aws_iam_policy_document.admin.json
+}''')
+        self.assertEqual(st, CheckStatus.FAIL)
+        self.assertIn('allows "s3:*", "iam:*"', msg)
 
     def test_only_a_boundary_skips(self):
         self.assertEqual(self.check(self.BOUNDARY)[0], CheckStatus.SKIPPED)

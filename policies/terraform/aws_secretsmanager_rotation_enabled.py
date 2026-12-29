@@ -21,8 +21,11 @@ def main(node=None):
 
         rotations = list(iter_module_resources(native, "aws_secretsmanager_secret_rotation"))
         for module, _, sname, scfg in secrets:
-            # Provider v4 and earlier configured rotation on the secret itself.
-            if block(scfg, "rotation_rules"):
+            secret = address(module, "aws_secretsmanager_secret", sname)
+            # Provider v4 and earlier configured rotation on the secret itself,
+            # and only turned it on when rotation_lambda_arn was set.
+            legacy = block(scfg, "rotation_rules")
+            if legacy and scfg.get("rotation_lambda_arn") not in (None, ""):
                 continue
 
             mine = [
@@ -45,12 +48,17 @@ def main(node=None):
                     why = "has no rotation_rules"
                 c.fail(
                     "{} is not rotated: aws_secretsmanager_secret_rotation.{} {}.".format(
-                        address(module, "aws_secretsmanager_secret", sname), rname, why)
+                        secret, rname, why)
+                )
+            elif legacy:
+                c.fail(
+                    "{} sets rotation_rules without rotation_lambda_arn, which provider v4 and "
+                    "earlier ignore. Use an aws_secretsmanager_secret_rotation.".format(secret)
                 )
             else:
                 c.fail(
                     "{} has no aws_secretsmanager_secret_rotation. Configure automatic "
-                    "rotation with rotation_rules.".format(address(module, "aws_secretsmanager_secret", sname))
+                    "rotation with rotation_rules.".format(secret)
                 )
     return c
 
