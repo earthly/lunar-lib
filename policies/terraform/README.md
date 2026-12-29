@@ -66,18 +66,18 @@ The checks below are AWS resource security guardrails relevant to SOC 2 (tagged 
 | `aws-iam-no-wildcard-actions` | IAM policies grant no wildcard actions | Allow of `*` or `service:*`, or Allow with `NotAction` |
 | `aws-iam-passrole-scoped` | `iam:PassRole` is scoped to specific roles | `iam:PassRole` allowed on `*`, on every role (`role/*`), or through `NotResource` |
 
+The load balancer checks also read Kubernetes Ingresses the AWS Load Balancer Controller manages (`kubernetes_ingress_v1` / `kubernetes_ingress`). Ingresses that share an `alb.ingress.kubernetes.io/group.name` are one ALB, and the scheme defaults to `internal`. Annotations written as `merge(local.<name>, {...})` are resolved against the module's `locals`; a value the policy can't resolve statically never fails a check.
+
 ### How conditions and policy documents are read
 
 These rules cover `aws-s3-versioning-enabled`, `aws-s3-deny-insecure-transport`, `aws-s3-abort-incomplete-multipart`, `aws-s3-object-lock-enabled`, `aws-dynamodb-deletion-protection`, both `aws-secretsmanager-*` checks, `aws-iam-no-wildcard-actions` and `aws-iam-passrole-scoped`.
 
 - **Split and inline S3 settings both count.** `aws_s3_bucket_versioning`, `aws_s3_bucket_policy` and the like are matched to their bucket by reference, by bucket name, or through `for_each` over the bucket, within one directory (Terraform module).
-- **A resource with `count = 0` or an empty `for_each` is ignored**, including by `allowed-resource-types`. When a setting sits behind a condition its bucket or secret doesn't share (`count = var.versioning ? 1 : 0`), the check reports `SKIPPED` with an `UNVERIFIED` message.
+- **A resource with `count = 0` or an empty `for_each` is ignored**, including by `allowed-resource-types`. When a setting sits behind a condition its bucket or secret doesn't share (`count = var.versioning ? 1 : 0`), the check reports `SKIPPED` with an `UNVERIFIED` message, unless something else fails.
 - **Policy documents** are read from heredoc JSON, `jsonencode()`, `aws_iam_policy_document` (including `source_policy_documents` and `override_policy_documents`) and locals.
-- **Values only Terraform can evaluate**, such as `file()`, variables and `dynamic` blocks, never fail the IAM checks. The checks that require a setting fail and say why.
+- **Values only Terraform can evaluate**, such as `file()` or a variable, never fail the IAM checks. The checks that require a setting fail and say why.
 - **IAM checks cover permission policies**: `aws_iam_policy`, role, user and group policies, and `inline_policy`. They skip trust policies, policies used only as a permissions boundary, and AWS-managed policies, whose documents aren't in the repository.
 - **`allowed-resource-types` checks `resource` blocks**, so it can't see resources inside a module sourced from outside the repository.
-
-The load balancer checks also read Kubernetes Ingresses the AWS Load Balancer Controller manages (`kubernetes_ingress_v1` / `kubernetes_ingress`). Ingresses that share an `alb.ingress.kubernetes.io/group.name` are one ALB, and the scheme defaults to `internal`. Annotations written as `merge(local.<name>, {...})` are resolved against the module's `locals`; a value the policy can't resolve statically never fails a check.
 
 ## Required Data
 
