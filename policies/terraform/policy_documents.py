@@ -503,6 +503,30 @@ def _inline_locals(value, module, index, depth):
     return value
 
 
+def _load_json(text):
+    """Parse JSON holding Terraform interpolations, keeping each as text.
+
+    One can contain quotes (``"${aws_s3_bucket.logs["arn"]}/*"``) or stand for a
+    whole value (``"Resource": ${jsonencode(var.arns)}``), and neither is JSON
+    until Terraform has rendered it.
+    """
+    reader = _Reader(text)
+    out, in_string, i = [], False, 0
+    while i < len(text):
+        if text.startswith("${", i):
+            end = reader._template_end(i + 2)
+            quoted = json.dumps(text[i:end])
+            out.append(quoted[1:-1] if in_string else quoted)
+            i = end
+            continue
+        width = 2 if in_string and text[i] == "\\" else 1
+        if text[i] == '"':
+            in_string = not in_string
+        out.append(text[i:i + width])
+        i += width
+    return json.loads("".join(out))
+
+
 def resolve(value, module, index, depth=0):
     """Resolve a ``policy`` argument to a ``Document``."""
     if depth > _MAX_DEPTH or value is None:
@@ -517,8 +541,8 @@ def resolve(value, module, index, depth=0):
         return Document()
     if text.startswith("{"):
         try:
-            return _json_document(json.loads(text))
-        except ValueError:
+            return _json_document(_load_json(text))
+        except (ValueError, _Unparseable):
             return _unresolved()
 
     m = _JSONENCODE.match(text)

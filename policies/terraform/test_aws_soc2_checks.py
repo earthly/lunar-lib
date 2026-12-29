@@ -1822,6 +1822,35 @@ resource "aws_s3_bucket_versioning" "data" {
         self.assertIn("aws_s3_bucket.logs does not enable versioning", msg)
         self.assertNotIn("aws_s3_bucket.data does not", msg)
 
+    PER_INSTANCE = '''
+resource "aws_s3_bucket" "data" {
+  %s
+  bucket = %s
+}
+resource "aws_s3_bucket_versioning" "data" {
+  %s
+  bucket = %s
+  versioning_configuration {
+    status = "Enabled"
+  }
+}'''
+
+    def test_the_same_name_under_the_same_for_each_or_count_matches(self):
+        for repeat, name in (
+            ("for_each = toset(var.vpcs)", 'format("%s-%s", var.name, aws_vpc.main[each.value]["id"])'),
+            ("count = length(var.vpcs)", '"acme-${count.index}"'),
+        ):
+            with self.subTest(repeat):
+                st, _ = self.check(self.PER_INSTANCE % (repeat, name, repeat, name))
+                self.assertEqual(st, CheckStatus.PASS)
+
+    def test_a_different_name_or_for_each_does_not_match(self):
+        same, name = "for_each = toset(var.vpcs)", '"acme-${each.key}"'
+        for repeat, other in ((same, '"other-${each.key}"'), ("for_each = toset(var.others)", name)):
+            with self.subTest(repeat + " " + other):
+                st, _ = self.check(self.PER_INSTANCE % (same, name, repeat, other))
+                self.assertEqual(st, CheckStatus.FAIL)
+
     def test_versioning_in_a_sibling_file_of_the_same_module_counts(self):
         st, _ = run(aws_s3_versioning_enabled, hcl({
             "infra/buckets.tf": BUCKET,
@@ -1902,6 +1931,24 @@ resource "aws_s3_bucket" "data" {
       "Principal": "*"
     }
   ]
+}
+POLICY
+}''')
+        self.assertEqual(st, CheckStatus.PASS)
+
+    def test_heredoc_with_quotes_inside_an_interpolation_passes(self):
+        st, _ = self.check(BUCKET + '''
+resource "aws_s3_bucket_policy" "data" {
+  bucket = aws_s3_bucket.data.id
+  policy = <<POLICY
+{
+  "Statement": [{
+    "Effect": "Deny",
+    "Principal": "*",
+    "Action": "s3:*",
+    "Resource": ["${aws_s3_bucket.data["arn"]}", "${aws_s3_bucket.data["arn"]}/*"],
+    "Condition": {"Bool": {"aws:SecureTransport": "false"}}
+  }]
 }
 POLICY
 }''')
@@ -2820,6 +2867,29 @@ POLICY'''))
         self.assertEqual(st, CheckStatus.FAIL)
         self.assertIn('allows "*"', msg)
 
+    def test_heredoc_with_quotes_inside_an_interpolation_is_read(self):
+        # Real policies index a resource by attribute name, which is not JSON as written.
+        st, msg = self.check(iam_policy('''<<POLICY
+{
+  "Statement": [{
+    "Effect": "Allow",
+    "Action": ["s3:GetObject", "kms:*"],
+    "Resource": ["${aws_s3_bucket.data[each.key]["arn"]}/*", "${var.keys["app"]}"]
+  }]
+}
+POLICY'''))
+        self.assertEqual(st, CheckStatus.FAIL)
+        self.assertIn('aws_iam_policy.app allows "kms:*"', msg)
+
+    def test_heredoc_with_an_interpolated_value_is_read(self):
+        st, msg = self.check(iam_policy('''<<POLICY
+{
+  "Statement": [{"Effect": "Allow", "Action": "s3:*", "Resource": ${jsonencode(var.arns)}}]
+}
+POLICY'''))
+        self.assertEqual(st, CheckStatus.FAIL)
+        self.assertIn('allows "s3:*"', msg)
+
     def test_wildcard_in_a_policy_document_data_source_fails(self):
         st, msg = self.check('''
 data "aws_iam_policy_document" "app" {
@@ -3389,6 +3459,18 @@ class PolicyDocumentTest(unittest.TestCase):
 
     def summary(self, doc):
         return [(st.sid, st.action, st.resource) for st in doc.statements]
+
+    def test_json_keeps_interpolations_as_text(self):
+        text = r'{"Sid": "a \"b ${f("x")}", "Id": "$${aws:username} \u00e9", "Resource": ${jsonencode({a = "}"})}}'
+        self.assertEqual(policy_documents._load_json(text), {
+            "Sid": 'a "b ${f("x")}',
+            "Id": "$${aws:username} \u00e9",
+            "Resource": '${jsonencode({a = "}"})}',
+        })
+
+    def test_an_unterminated_interpolation_is_unread(self):
+        doc = policy_documents.resolve('{"Statement": "${x"}', "", None)
+        self.assertFalse(doc.complete)
 
     # The provider docs' merge examples, with the rendered JSON they document.
     SOURCE = '''

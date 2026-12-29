@@ -363,29 +363,29 @@ def is_interpolated(value):
     return "${" in text or "%{" in text
 
 
-def correlates(value, rtype, name, literal_names=()):
+def correlates(value, rtype, name, literal_names=(), same_instances=False):
     """True if an argument such as ``bucket`` points at ``rtype.name``.
 
     A reference (``aws_s3_bucket.logs.id``) matches, and so does a string equal
     to one of the resource's own names (``bucket = "acme-logs"`` on both). A
-    name built from ``each.``, ``count.`` or ``self.`` means something different
-    in every resource that writes it, so equal text proves nothing.
+    name built from ``each.`` or ``count.`` means the same thing in both only if
+    they have the same ``for_each`` or ``count`` (``same_instances``).
     """
     if references(value, rtype, name):
         return True
     return (
         isinstance(value, str) and value != "" and value in literal_names
-        and re.search(r"(?<![\w.])(each|count|self)\.", value) is None
+        and (same_instances or re.search(r"(?<![\w.])(each|count|self)\.", value) is None)
     )
 
 
-def points_at(cfg, attr, rtype, name, literal_names=()):
+def points_at(cfg, attr, rtype, name, literal_names=(), same_instances=False):
     """True if ``cfg[attr]`` points at ``rtype.name``, as ``correlates`` does,
     or through one instance per bucket: ``for_each = aws_s3_bucket.logs`` (or a
     ``for`` expression over it) with ``bucket = each.value.id``.
     """
     value = cfg.get(attr)
-    if correlates(value, rtype, name, literal_names):
+    if correlates(value, rtype, name, literal_names, same_instances):
         return True
     return isinstance(value, str) and "each." in value and _mentions(cfg.get("for_each"), rtype, name)
 
@@ -405,11 +405,11 @@ def attached_to(candidates, attr, target, literal_names=()):
     """
     module, rtype, name, cfg = target
     for m, _, cname, ccfg in candidates:
-        if m != module or not points_at(ccfg, attr, rtype, name, literal_names):
+        same_instances = any(key in ccfg and ccfg[key] == cfg.get(key) for key in ("count", "for_each"))
+        if m != module or not points_at(ccfg, attr, rtype, name, literal_names, same_instances):
             continue
-        yield cname, ccfg, resource_presence(ccfg) is True or any(
-            key in ccfg and (ccfg[key] == cfg.get(key) or _mentions(ccfg[key], rtype, name))
-            for key in ("count", "for_each"))
+        yield cname, ccfg, resource_presence(ccfg) is True or same_instances or any(
+            _mentions(ccfg.get(key), rtype, name) for key in ("count", "for_each"))
 
 
 def report(c, failures, setting, unverified):
