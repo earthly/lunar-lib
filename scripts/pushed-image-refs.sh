@@ -22,15 +22,51 @@ fi
 
 cd "$(dirname "$0")/.."
 
-# No `grep -r --include` — BusyBox grep (the base plugin image) has neither.
-# `|| true` because grep's no-match exit 1 propagates through `find -exec {} +`
-# and pipefail, so `set -e` would kill the script here and the check below
-# could never explain why (per Fry on #316).
+# One awk pass over whole instructions, read as Earthly reads them: blank and
+# comment lines are skipped, a line ending in an odd number of `\` continues
+# onto the next, and whitespace is collapsed. Every SAVE IMAGE must be exactly
+# `SAVE IMAGE --push earthly/lunar-lib:<name>-$VERSION`, or `SAVE IMAGE <name>`
+# with no flags for an image that isn't pushed. Any other SAVE IMAGE, one inside
+# another instruction, a carriage return mid-line, or a `\` at the end of a file
+# is reported as "bad", so no image drops out of the list unnoticed. BusyBox awk
+# and find (the base plugin image) both handle this.
 # shellcheck disable=SC2016  # $VERSION is literal Earthfile text, not an expansion
-refs=$(find . -name Earthfile -type f -exec \
-         grep -hoE 'SAVE IMAGE --push earthly/lunar-lib:[a-z0-9-]+-\$VERSION' {} + \
-       | sed 's|^SAVE IMAGE --push ||' | sort -u || true)
+scan=$(find . -name Earthfile -type f -exec awk '
+  function flush() {
+    if (buf != "") print "bad " file ":" start ": instruction continued past the end of the file"
+    buf = ""; hidden = 0
+  }
+  FNR == 1 { flush(); file = FILENAME }
+  {
+    line = $0
+    sub(/\r$/, "", line)
+    if (line ~ /\r/) { print "bad " FILENAME ":" FNR ": carriage return inside the line"; next }
+    if (line ~ /^[ \t]*(#|$)/) next
+    if (buf == "") start = FNR
+    else if (line ~ /^[ \t]*SAVE[ \t]*IMAGE/) hidden = FNR
+    t = line
+    sub(/[ \t]+$/, "", t)
+    if (match(t, /\\+$/) && RLENGTH % 2) { sub(/\\[ \t]*$/, "", line); buf = buf line; next }
+    s = buf line
+    h = hidden
+    buf = ""; hidden = 0
+    gsub(/[ \t]+/, " ", s)
+    sub(/^ /, "", s)
+    sub(/ $/, "", s)
+    if (h) print "bad " FILENAME ":" h ": SAVE IMAGE inside the instruction continued from line " start ": " s
+    else if (s !~ /^SAVE ?IMAGE/) next
+    else if (s ~ /^SAVE IMAGE --push earthly\/lunar-lib:[a-z0-9-]+-\$VERSION$/) print "ref " substr(s, 19)
+    else if (s !~ /^SAVE IMAGE [^ -][^ ]*$/) print "bad " FILENAME ":" start ": " s
+  }
+  END { flush() }' {} +)
 
+bad=$(printf '%s\n' "$scan" | sed -n 's/^bad //p')
+if [ -n "$bad" ]; then
+  printf "Earthfile instructions this script can't read (each SAVE IMAGE must be 'SAVE IMAGE --push earthly/lunar-lib:<name>-\$VERSION', or 'SAVE IMAGE <name>' with no flags):\n%s\n" "$bad" >&2
+  exit 1
+fi
+
+refs=$(printf '%s\n' "$scan" | sed -n 's/^ref //p' | sort -u)
 if [ -z "$refs" ]; then
   echo "no 'SAVE IMAGE --push earthly/lunar-lib:<name>-\$VERSION' lines in any Earthfile — has the format changed?" >&2
   exit 1

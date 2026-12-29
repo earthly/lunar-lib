@@ -1,0 +1,12 @@
+# Test-only rules with nothing for bash, so .sh files go untargeted.
+rules:
+  - id: test.python.subprocess-shell-true
+    languages: [python]
+    severity: ERROR
+    message: subprocess call with shell=True
+    pattern: subprocess.call(..., shell=True)
+  - id: test.typescript.eval
+    languages: [typescript]
+    severity: WARNING
+    message: eval of a dynamic value
+    pattern: eval($X)

@@ -45,8 +45,8 @@ Spec → Primary review & iterate → Secondary review → Implement & test → 
 
 ## Phase Index — read the one that matches your current phase
 
-The `agent-session-start` hook in
-[`.lunar/checks.yml`](../.lunar/checks.yml) (implemented by
+The `agent-session-start` probe in
+[`.lunar/probes.yml`](../.lunar/probes.yml) (implemented by
 [`.lunar/hooks/phase-guidance.sh`](../.lunar/hooks/phase-guidance.sh))
 identifies the phase from the PR title and state and routes you to the
 matching doc on every session start. You can also pick the phase
@@ -178,7 +178,7 @@ it's a sharp tool. The headline traps:
 |---------|---------------|-----|
 | Calling `lunar collect --component …` as-is in a collector | The runtime sets `LUNAR_COLLECT_STDOUT`, so `--component` is ignored and the write lands on the *current* component. | `env -u LUNAR_COLLECT_STDOUT -u LUNAR_LOG_PREFIX lunar collect --component …` |
 | Churning the cronos manifest while testing | `component_id = StableUUID(manifest_version, name)` — every manifest bump reassigns ids, splitting a component's code data and your external write across different ids (looks like the target's other data vanished). | Pin the manifest, let sources re-collect under it, *then* write. |
-| Assuming the write is idempotent | `CollectExternal` appends a new record each call and the hub re-runs collectors → arrays accumulate duplicates. | Skip the push if the target already carries your data — read it via `lunar component get-json` (NOT the lagging `components_latest` SQL view). |
+| Assuming the write is idempotent | `CollectExternal` appends a new record each call and the hub re-runs collectors → arrays accumulate duplicates. | Skip the push if the target already carries your data — read it via `lunar component get-json <id> --git-sha <sha>` at the sha you write (an unpinned read and the `components_latest` SQL view both lag the write). |
 | Writing at a fabricated SHA | The hub skips a SHA it hasn't VCS-ingested — the write silently no-ops. | Resolve the source's default-branch HEAD SHA and confirm it's ingested. |
 
 ### SVG icons
@@ -238,6 +238,6 @@ same mistake:
 
 - Cross-cutting issues → add to [Common Mistakes](#common-mistakes) here.
 - Phase-specific gotchas → add to the matching `phases/<phase>.md` doc.
-- Hook gaps (something a `.lunar/checks.yml` validator could have caught) → add a hook entry too.
+- Hook gaps (something a `.lunar/probes.yml` probe could have caught) → add a probe too.
 
 This is how the playbook stays useful over time.

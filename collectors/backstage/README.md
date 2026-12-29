@@ -4,13 +4,13 @@ Parses and lints Backstage `catalog-info.yaml` files.
 
 ## Overview
 
-This collector scans the repository for a Backstage catalog definition file (`catalog-info.yaml` or `catalog-info.yml`), parses it, and lints it for schema/syntax issues. The raw Backstage descriptor (apiVersion, kind, metadata, spec) is written to the `.catalog.native.backstage` Component JSON path as-is — annotations keep their original `backstage.io/` or vendor prefixes. Files that declare [multiple entities](#multiple-entities) separated by `---` are fully supported. The search paths are configurable via the `paths` input.
+This collector finds a Backstage catalog file (`catalog-info.yaml` or `catalog-info.yml`, configurable via `paths`), parses it, and lints it for schema/syntax issues. The raw descriptor (apiVersion, kind, metadata, spec) is written to `.catalog.native.backstage` as-is, annotations included, and files that declare [multiple entities](#multiple-entities) separated by `---` are fully supported.
 
-Optionally, when a `backstage_url` is configured, it also cross-checks the domain and system referenced in `catalog-info.yaml` against the live Backstage catalog and records whether those entities exist under `.catalog.native.backstage.refs`.
+With a `backstage_url` configured, it also checks the domain and system the file references against the live Backstage catalog, recording the results under `.catalog.native.backstage.refs`. With [`catalog_api_fallback`](#repos-without-a-catalog-file), a component with no catalog file, or [only a Location](#a-catalog-file-that-holds-only-a-location) in it, gets its entity from the live catalog instead.
 
 ## Collected Data
 
-When a catalog-info file is found, this collector writes to the following Component JSON paths. When no file is found, the `.catalog.native.backstage` namespace is **not written** — absence of the namespace is the signal.
+When a catalog-info file is found, this collector writes to the following Component JSON paths. When no file is found, the `.catalog.native.backstage` namespace is **not written** — absence of the namespace is the signal. The one exception is [`catalog_api_fallback`](#repos-without-a-catalog-file), which writes an entity fetched from the catalog API without the file-only `path`, `valid`, `errors` and `entities[]`; `path` is present exactly when a catalog file was found.
 
 | Path | Type | Description |
 |------|------|-------------|
@@ -22,20 +22,26 @@ When a catalog-info file is found, this collector writes to the following Compon
 | `.catalog.native.backstage.metadata` | object | Raw `metadata` block of the primary entity (`name`, `description`, `annotations`, `tags`, etc.) |
 | `.catalog.native.backstage.spec` | object | Raw `spec` block of the primary entity (`type`, `owner`, `lifecycle`, `system`, `providesApis`, `consumesApis`, `dependsOn`, etc.) |
 | `.catalog.native.backstage.entities[]` | array | Every entity declared in the file (each with its own `valid`, `errors`, `apiVersion`, `kind`, `metadata`, `spec`). A single-entity file yields one element |
+| `.catalog.native.backstage.entity_source` | string | `catalog-api` when the primary entity was fetched by [`catalog_api_fallback`](#repos-without-a-catalog-file) rather than read from the file. Absent otherwise |
 | `.catalog.native.backstage.refs` | object | Referential-integrity results; written (as an object) only when `backstage_url` is configured |
 | `.catalog.native.backstage.refs.checked` | boolean | `true` whenever `backstage_url` is set — the "referential integrity ran" signal the policy keys off to distinguish *configured* from *not configured* |
+| `.catalog.native.backstage.refs.entity_ref` | object | `{ name, error }` when the lookup of a [Location-only file](#a-catalog-file-that-holds-only-a-location)'s entity couldn't finish. Absent otherwise |
+| `.catalog.native.backstage.refs.entity` | object | The [primary entity](#multiple-entities) itself, looked up in the live catalog: `{ kind, name, exists, ref, annotations }`, or `{ kind, name, error }` on a transient failure |
 | `.catalog.native.backstage.refs.domain` | object | For the declared `spec.domain`: `{ name, exists }` when the lookup resolved (200/404), or `{ name, error }` on a transient failure. Absent when no domain is declared |
-| `.catalog.native.backstage.refs.system` | object | For the declared `spec.system` — same semantics as `refs.domain` |
+| `.catalog.native.backstage.refs.system` | object | For the declared `spec.system` — same semantics as `refs.domain`, plus `has_domain` (boolean) once the system resolves: whether that System declares a `spec.domain` |
 | `.catalog.native.backstage.refs.system_domain` | object | For the domain the component's *system* belongs to: `{ name, exists, via_system }`, or `{ name, error, via_system }` on a transient failure. Absent unless the system resolved **and** itself declares a `spec.domain` |
 
 **Referential integrity.** When `backstage_url` is set, the collector resolves each declared grouping reference against the Backstage catalog API (`GET /api/catalog/entities/by-name/<kind>/<namespace>/<name>`) and records the outcome under `.refs`. The `<namespace>` is taken from the reference itself — a qualified ref (`ns/name`) carries its own, otherwise the component's own `metadata.namespace` is used, falling back to `default`, so there is no namespace input to configure:
 
 - `.refs.checked = true` — always written when `backstage_url` is set, regardless of what (if anything) is declared. This is the signal the policy uses to tell "collector configured" from "not configured."
+- the primary entity itself → `.refs.entity = { "kind": "Component", "name": "<metadata.name>", "exists": <bool> }`, looked up by its own kind, namespace and name. The live copy can carry annotations the file doesn't, such as one a Backstage processor copies down from the entity's System.
 - `spec.domain` → `.refs.domain = { "name": "<value>", "exists": <bool> }` on a definitive lookup, or `{ "name": "<value>", "error": "<reason>" }` on a transient failure.
-- `spec.system` → `.refs.system` — same shape and semantics as `refs.domain`.
+- `spec.system` → `.refs.system` — same shape and semantics as `refs.domain`. When the system resolves, it also carries `has_domain`: whether that System declares a `spec.domain` at all. It is absent when the System entity Backstage returned could not be read, so "belongs to no domain" is never inferred from a response the collector couldn't parse.
 - the system's own `spec.domain` → `.refs.system_domain = { "name": "<value>", "exists": <bool>, "via_system": "<the declared spec.system>" }` — the *transitive* hop. Written only when `spec.system` resolved **and** that System declares a domain; `via_system` names the System that pointed there, because the entity to fix is the System's own catalog file, not this component's.
 
 The system lookup already returns the resolved System entity, so reading its `spec.domain` costs nothing extra — only the domain itself is a second request. A bare domain reference on the System resolves against the *System's* namespace (not the component's), which can differ.
+
+Every entry that resolves to an entity also carries that entity's canonical `ref` (`system:default/payment-platform`) and its `annotations`, when it has any. Other collectors read annotations from here instead of calling Backstage again: the [pagerduty collector](../pagerduty/README.md) finds a service ID declared on the entity, its System or that System's Domain this way, in its `from-backstage-collector` sub-collector. A `200` whose body isn't an entity gets neither, so nothing is read from a response the collector couldn't parse.
 
 `exists` is `true` on a `200` (the entity was found) and `false` on a `404` (declared but missing). A per-reference entry is written only when that reference is **declared**; an undeclared ref has no entry. On a transient error (timeout, `5xx`) the entry is written with an `error` field instead of `exists`, so a Backstage outage stays distinguishable from a real miss — the policy skips (passes) an errored ref rather than failing it. When `backstage_url` is unset, `.refs` is not written at all (no `checked` marker), and the policy's referential-integrity checks skip (pass) because there is nothing to verify. The `backstage` policy's `domain-exists` and `system-exists` checks consume these fields.
 
@@ -88,6 +94,7 @@ Add to your `lunar-config.yml`:
 collectors:
   - uses: github://earthly/lunar-lib/collectors/backstage@v1.0.0
     on: ["domain:your-domain"]
+    include: [catalog-info]
     # with:
     #   paths: "catalog-info.yaml,catalog-info.yml"  # Customize search paths
     #   search_parent_dirs: "true"     # Monorepos: fall back to a parent directory's catalog file
@@ -102,6 +109,7 @@ To cross-check the domain and system declared in `catalog-info.yaml` against a l
 collectors:
   - uses: github://earthly/lunar-lib/collectors/backstage@v1.0.0
     on: ["domain:your-domain"]
+    include: [catalog-info]
     with:
       backstage_url: "https://backstage.example.com"
 ```
@@ -114,13 +122,101 @@ lunar secret set BACKSTAGE_TOKEN <your-token>
 
 The collector reads `LUNAR_SECRET_BACKSTAGE_TOKEN` automatically — no extra `with:` is needed. Pair this with the `backstage` policy's `domain-exists` / `system-exists` checks to enforce the results. With `backstage_url` unset (the default), the collector makes no network calls and behaves exactly as the parse-and-lint default above.
 
+### Repos without a catalog file
+
+Some components are in Backstage but keep no catalog file in their own repository: their entity is defined in a central catalog repository, or registered straight through Backstage. Set `catalog_api_fallback: "true"` (it needs `backstage_url`), and when no catalog file describes the component, the collector fetches the component's entity from the catalog API instead:
+
+```yaml
+collectors:
+  - uses: github://earthly/lunar-lib/collectors/backstage@v1.0.0
+    include: [catalog-info]
+    with:
+      backstage_url: "https://backstage.example.com"
+      catalog_api_fallback: "true"
+```
+
+The entity is named by the component's `backstage/entity-ref` meta, written `[kind:][namespace/]name` (kind defaults to `component`, namespace to `default`). The [Backstage cataloger](../../catalogers/backstage/README.md#entity-ref-meta) writes it with `include_entity_ref_meta: "true"`. A cataloger of your own can write the same key, and a component declared in `lunar-config.yml` can set it under `meta`:
+
+```yaml
+components:
+  github.com/acme/payment-api:
+    meta:
+      backstage/entity-ref: "component:default/payment-api"
+```
+
+The lookup uses the same `auth_mode`, `ref_lookup` and `api_path_prefix` as the reference lookups, so a `by-query` or SigV4 setup carries over unchanged. The fetched entity's `apiVersion`, `kind`, `metadata` and `spec` are written like a file's primary entity. `.refs.entity` records the entity itself, and the System and Domain hops run as usual, so the [pagerduty collector](../pagerduty/README.md)'s `from-backstage-collector` maps the service without changes. The entity's `relations` and `status` are dropped, the file-only `path`, `valid`, `errors` and `entities[]` are not written, and `entity_source` marks the entity as fetched:
+
+```json
+{
+  "catalog": {
+    "native": {
+      "backstage": {
+        "entity_source": "catalog-api",
+        "apiVersion": "backstage.io/v1alpha1",
+        "kind": "Component",
+        "metadata": {
+          "name": "payment-api",
+          "namespace": "default",
+          "annotations": {
+            "backstage.io/managed-by-location": "url:https://github.com/acme/backstage-catalog/blob/main/payments/payment-api.yaml",
+            "backstage.io/view-url": "https://github.com/acme/backstage-catalog/blob/main/payments/payment-api.yaml",
+            "pagerduty.com/service-id": "PXXXXXX"
+          }
+        },
+        "spec": { "type": "service", "owner": "team-payments", "lifecycle": "production", "system": "payment-platform" },
+        "refs": {
+          "checked": true,
+          "entity": { "kind": "Component", "name": "payment-api", "exists": true, "ref": "component:default/payment-api", "annotations": { "backstage.io/managed-by-location": "url:https://github.com/acme/backstage-catalog/blob/main/payments/payment-api.yaml", "backstage.io/view-url": "https://github.com/acme/backstage-catalog/blob/main/payments/payment-api.yaml", "pagerduty.com/service-id": "PXXXXXX" } },
+          "system": { "name": "payment-platform", "exists": true, "ref": "system:default/payment-platform", "has_domain": true },
+          "system_domain": { "name": "payments", "exists": true, "ref": "domain:default/payments", "via_system": "payment-platform" }
+        }
+      }
+    }
+  }
+}
+```
+
+- **Nothing is written unless the entity is found.** A component without the meta, a ref the catalog doesn't have, a failed lookup or an auth problem writes nothing, the same as with the input off, so a Backstage outage can't fail a component that would otherwise skip. The reason goes to stderr.
+- **A file always wins**, unless it holds only Locations (see below). The fallback runs only when no catalog file in the component's directory, or with `search_parent_dirs` up the tree, describes it.
+- **The entity is judged as Backstage stores it.** Backstage adds annotations of its own, such as `backstage.io/managed-by-location`, `backstage.io/view-url` and often `backstage.io/source-location`, and the annotation checks see them.
+- **A fix in Backstage shows up on the component's next push.** The collector runs on the code hook.
+- **Upgrade the `backstage` policy with it.** The policy from the same release tells a fetched entity from a file: `catalog-info-exists` and `catalog-info-valid` still look for the file unless its `require_catalog_file` is `"false"`, and failures name the file the entity is defined in. Earlier versions read a fetched entity as a file.
+
+### A catalog file that holds only a Location
+
+A `kind: Location` entity only points Backstage at other catalog files, such as a repo whose root `catalog-info.yaml` registers the services under `services/` while the repo's own Component is defined in a central catalog repository. Read as the component's entity, the Location fails every metadata check. With `catalog_api_fallback` on, when every entity the collector selected for the component is a Location and the file lints clean, the collector fetches the Component that the component's `backstage/entity-ref` meta names and judges that instead:
+
+```json
+{
+  "valid": true,
+  "errors": [],
+  "path": "catalog-info.yaml",
+  "entity_source": "catalog-api",
+  "apiVersion": "backstage.io/v1alpha1",
+  "kind": "Component",
+  "metadata": { "name": "shop", "namespace": "default", "annotations": { "backstage.io/view-url": "https://github.com/acme/backstage-catalog/blob/main/shop.yaml" } },
+  "spec": { "type": "service", "owner": "team-shop", "lifecycle": "production", "system": "commerce" },
+  "entities": [
+    { "valid": true, "errors": [], "apiVersion": "backstage.io/v1alpha1", "kind": "Location", "metadata": { "name": "shop-services" }, "spec": { "targets": ["./services/cart/catalog-info.yaml"] } }
+  ],
+  "refs": { "checked": true, "entity": { "kind": "Component", "name": "shop", "exists": true, "ref": "component:default/shop" } }
+}
+```
+
+- **The file stays the file.** `path`, `valid`, `errors` and `entities[]` describe the Location file, so `catalog-info-exists` and `catalog-info-valid` judge it exactly as before.
+- **Only the explicit ref.** The Location's targets lead to the entities it registers, and its name says nothing about the component, so neither is used. The ref must name a Component; a bare name resolves in the `default` namespace.
+- **Not a child.** A Component whose `backstage.io/source-location` names a directory below the component's own is one the Location registers, so it is refused.
+- **Otherwise the Location stays.** With no ref, a miss, a refused entity, a file that also declares another kind, a file with lint errors, or the input off, the collector writes exactly what it did before, and the reason goes to stderr. A lookup that couldn't finish (an error status, a timeout, a rejected credential or an unreadable reply) also keeps the Location, and records `.refs.entity_ref = { name, error }` so the policy's `skip_when_lookup_fails` can tell an outage from missing metadata.
+- **Check the ref the cataloger writes.** The [Backstage cataloger](../../catalogers/backstage/README.md#entity-ref-meta) keys components by `component_id_annotation`, and a repo's own Component and the services its Location registers can share that value. When they do, pin the ref in `lunar-config.yml` `meta`, which overrides catalogers.
+
 ### Lookup Endpoint (`ref_lookup`)
 
 Some Backstage deployments authorize only the catalog **search** endpoint. A gateway in front of Backstage can expose `/catalog/entities/by-query` while rejecting `/catalog/entities/by-name/...` outright — and then every reference lookup fails however correct your token or signature is, recording `{name, error}` on each one, which reads like an outage rather than a misconfiguration. Set `ref_lookup: by-query` for those instances:
 
 ```yaml
 collectors:
-  - uses: earthly/lunar-lib/collectors/backstage@v1.14.0
+  - uses: github://earthly/lunar-lib/collectors/backstage@v1.14.0
+    include: [catalog-info]
     with:
       backstage_url: "https://backstage.example.com"
       ref_lookup: "by-query"
@@ -162,6 +258,7 @@ Some Backstage APIs sit behind AWS IAM authentication (commonly Amazon API Gatew
 collectors:
   - uses: github://earthly/lunar-lib/collectors/backstage@v1.0.0
     on: ["domain:your-domain"]
+    include: [catalog-info]
     with:
       backstage_url: "https://backstage.example.com"
       auth_mode: "sigv4"
@@ -200,6 +297,7 @@ Some gateways reject the pod's own role and accept only a role that the pod's ro
 collectors:
   - uses: github://earthly/lunar-lib/collectors/backstage@v1.0.0
     on: ["domain:your-domain"]
+    include: [catalog-info]
     with:
       backstage_url: "https://backstage.example.com"
       auth_mode: "sigv4"

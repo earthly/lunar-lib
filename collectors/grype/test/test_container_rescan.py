@@ -3,19 +3,21 @@
 
 container-rescan.sh resolves the image to scan out of the docker collector's
 pushed-image record in Component JSON, fetched with `lunar component get-json`.
-The regression these tests lock in: in PR context the script must pass
-`--pr "$LUNAR_COMPONENT_PR"` (and `--git-sha "$LUNAR_COMPONENT_GIT_SHA"`) — the
-Hub resolves an unqualified lookup to the default-branch snapshot
-(`WHERE pr IS NULL`), so without the flags a PR run reads main's Component JSON,
-never sees the image the PR pushed, and skips.
+The regression these tests lock in: the on-push (after-json) run must pin the
+lookup to its own commit — `--git-sha "$LUNAR_COMPONENT_GIT_SHA"`, plus
+`--pr "$LUNAR_COMPONENT_PR"` on a PR. The Hub resolves an unqualified lookup to
+the default branch's latest snapshot (`WHERE pr IS NULL`), so without the flags
+a PR run reads main's Component JSON and a main run reads whatever commit landed
+after it; neither carries the images this commit pushed, so the scan skips.
 
-The mirror-image regression is just as important: on the default branch the
-lookup must stay unpinned. The cron `container-rescan` gets a `head_sha`
-dimension (the latest *ingested* main commit, which may not be collected yet) but
-no `pr`, so pinning there would resolve nothing and silently stop the re-scan.
+The mirror-image regression is just as important: the cron `container-rescan`
+on the default branch must stay unpinned. It gets a `head_sha` dimension (the
+latest *ingested* main commit, which may not be collected yet) but no `pr`, so
+pinning there would resolve nothing and silently stop the re-scan.
 
 The `lunar` stub returns PR-scoped JSON only when `--pr` is present (mirroring
-the Hub) and logs its calls to $CAPTURE; the real script runs as a subprocess
+the Hub), one commit's JSON for `--git-sha` alone when that commit has a
+fixture, and logs its calls to $CAPTURE; the real script runs as a subprocess
 with a stubbed `grype`.
 """
 
@@ -94,6 +96,17 @@ class Base(unittest.TestCase):
                   for a in "$@"; do
                     if [ "$a" = "--pr" ]; then cat "$MOCK_DIR/pr.json"; exit 0; fi
                   done
+                  # --git-sha alone resolves that one commit, which need not be
+                  # main's latest. A commit with no sha-<sha>.json fixture
+                  # resolves to main.json.
+                  sha=""; prev=""
+                  for a in "$@"; do
+                    [ "$prev" = "--git-sha" ] && sha="$a"
+                    prev="$a"
+                  done
+                  if [ -n "$sha" ] && [ -f "$MOCK_DIR/sha-$sha.json" ]; then
+                    cat "$MOCK_DIR/sha-$sha.json"; exit 0
+                  fi
                   cat "$MOCK_DIR/main.json"
                   exit 0
                 fi
@@ -249,14 +262,28 @@ class DefaultBranchLookupTest(Base):
         self.assertEqual(scan["image"], self.MAIN_IMAGE)
         self.assertEqual(scan["source"]["integration"], "cron")
 
-    def test_after_json_push_to_main_is_not_pinned(self):
-        # An after-json run on a main push has head_sha but no pr: default-branch
-        # latest is already the commit being scanned, so leave it unpinned.
-        env = dict(self.CRON_ENV, LUNAR_COLLECTOR_NAME="grype.container-scan")
+    def test_after_json_push_to_main_reads_its_own_commit(self):
+        # main moved on before the read (a [skip ci] bot commit seconds after
+        # the push), so the default branch's latest snapshot no longer carries
+        # this commit's push record. Pre-fix the unpinned read got that newer
+        # commit, found no push, and skipped; the on-push run must pin its sha.
+        self.fixture("main.json", self.NO_PUSH_JSON)
+        self.fixture("sha-deadbeef.json", self.MAIN_JSON)
+        env = dict(self.CRON_ENV, LUNAR_COLLECTOR_NAME="grype.container-scan",
+                   LUNAR_CONTAINER_SCAN_TEST_RESOLVE_BUDGET="2",
+                   LUNAR_CONTAINER_SCAN_TEST_BACKOFF_STEP="1")
         result, log = self.run_script(env)
         self.assertEqual(result.returncode, 0, msg=result.stderr)
-        self.assertNotIn("--git-sha", self.getjson_calls(log)[0])
+        calls = self.getjson_calls(log)
+        self.assertEqual(len(calls), 1, msg=log)
+        self.assertIn("--git-sha deadbeef", calls[0])
+        self.assertNotIn("--pr", calls[0])
         self.assertIn(f"Scanning image: {self.MAIN_IMAGE}", result.stderr)
+        scan = self.collected(log, ".container_scan")
+        self.assertIsNotNone(scan, msg=log)
+        self.assertEqual(scan["image"], self.MAIN_IMAGE)
+        self.assertEqual(scan["source"]["integration"], "after-json")
+        self.assertEqual(scan["source"]["collected_sha"], "deadbeef")
 
 
 class SkipSafetyTest(Base):
@@ -360,6 +387,26 @@ class MultiImageTest(Base):
         self.assertEqual(scan["findings"][0]["image"], self.MAIN_IMAGE)
         self.assertEqual(scan["findings"][0]["cve"], "CVE-2026-0001")
 
+
+    def test_records_the_other_ids_of_an_advisory_as_aliases(self):
+        # grype keys a GitHub advisory by its GHSA id and lists the CVE as related,
+        # so an exemption written against the CVE can still match it.
+        results = json.loads(self.GRYPE_RESULTS)
+        results["matches"] = [
+            {"vulnerability": {"id": "GHSA-xm6h-2993-3ch9", "severity": "High",
+                               "fix": {"state": "fixed", "versions": ["8.0.0"]}},
+             "relatedVulnerabilities": [{"id": "CVE-2026-140230"}, {"id": "GHSA-xm6h-2993-3ch9"}],
+             "artifact": {"name": "tar", "version": "7.5.22", "type": "npm"}},
+            results["matches"][0],
+        ]
+        self.fixture("grype-results.json", json.dumps(results))
+        result, log = self.run_script(dict(self.CRON_ENV))
+        self.assertEqual(result.returncode, 0, msg=result.stderr)
+        tar, curl = self.collected(log, ".container_scan")["findings"]
+        self.assertEqual(tar["cve"], "GHSA-xm6h-2993-3ch9")
+        self.assertEqual(tar["aliases"], ["CVE-2026-140230"])
+        self.assertNotIn("aliases", curl)
+
     def test_one_failing_image_is_recorded_and_the_rest_still_scan(self):
         self.fixture("main.json", self.MULTI_JSON)
         self.failing_scanner(self.IMAGES[1])
@@ -389,6 +436,95 @@ class MultiImageTest(Base):
         scan = self.collected(log, ".container_scan")
         self.assertEqual(scan["image"], "ghcr.io/acme/worker:v1")
         self.assertEqual([i["image"] for i in scan["images"]], ["ghcr.io/acme/api:v1", "ghcr.io/acme/worker:v1"])
+
+
+class FixDatesAndCvssTest(Base):
+    """Each finding carries grype's fix-availability dates and the CVSS scores of the
+    advisory and its related ids. Both keys are omitted, never written empty, when
+    grype reports nothing."""
+
+    MATCH = {
+        "vulnerability": {
+            "id": "GHSA-qppj-fm5r-hxr3", "severity": "Medium",
+            "fix": {"state": "fixed", "versions": ["0.17.0"], "available": [
+                {"version": "0.17.0", "date": "2023-10-14", "kind": "first-observed"},
+                {"version": "0.18.0", "date": "2023-11-08"}]},
+            "cvss": [{"type": "Secondary", "version": "3.1",
+                      "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:L",
+                      "metrics": {"baseScore": 5.3, "impactScore": 1.5}, "vendorMetadata": {}}],
+        },
+        "relatedVulnerabilities": [
+            {"id": "CVE-2023-44487", "cvss": [
+                {"source": "nvd@nist.gov", "type": "Primary", "version": "3.1",
+                 "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H",
+                 "metrics": {"baseScore": 7.5}, "vendorMetadata": {}}]},
+            {"id": "GO-2023-2102"},
+        ],
+        "artifact": {"name": "golang.org/x/net", "version": "v0.10.0", "type": "go-module"},
+    }
+
+    def findings(self, matches=None):
+        if matches is not None:
+            results = json.loads(self.GRYPE_RESULTS)
+            results["matches"] = matches
+            self.fixture("grype-results.json", json.dumps(results))
+        result, log = self.run_script(dict(self.CRON_ENV))
+        self.assertEqual(result.returncode, 0, msg=result.stderr)
+        return self.collected(log, ".container_scan")["findings"]
+
+    def test_fix_dates_and_cvss_are_copied_onto_the_finding(self):
+        [finding] = self.findings([self.MATCH])
+        self.assertEqual(finding["fix_dates"], [
+            {"version": "0.17.0", "date": "2023-10-14", "kind": "first-observed"},
+            {"version": "0.18.0", "date": "2023-11-08"}])
+        # The advisory's own score (grype gives it no source) first, then each related id's.
+        self.assertEqual(finding["cvss"], [
+            {"id": "GHSA-qppj-fm5r-hxr3", "type": "Secondary", "version": "3.1", "score": 5.3},
+            {"id": "CVE-2023-44487", "source": "nvd@nist.gov", "type": "Primary", "version": "3.1", "score": 7.5}])
+        # Appended after the existing keys, which keep their order.
+        self.assertEqual(list(finding), [
+            "severity", "package", "version", "ecosystem", "cve", "title", "fix_version",
+            "fixable", "image", "aliases", "fix_dates", "cvss"])
+
+    def test_both_are_absent_when_grype_reports_neither(self):
+        # The stock match has no fix.available and no cvss: the finding is unchanged.
+        [finding] = self.findings()
+        self.assertEqual(finding, {
+            "severity": "high", "package": "curl", "version": "8.1.0", "ecosystem": "deb",
+            "cve": "CVE-2026-0001", "title": "curl flaw", "fix_version": "8.2.0",
+            "fixable": True, "image": self.MAIN_IMAGE})
+
+    def test_empty_lists_are_omitted_not_written_empty(self):
+        match = json.loads(json.dumps(self.MATCH))
+        match["vulnerability"]["fix"]["available"] = []
+        match["vulnerability"]["cvss"] = []
+        match["relatedVulnerabilities"][0]["cvss"] = []
+        [finding] = self.findings([match])
+        self.assertNotIn("fix_dates", finding)
+        self.assertNotIn("cvss", finding)
+
+
+class PushFormsTest(Base):
+    """Every docker form that ships an image is scanned; forms that don't push are not."""
+
+    CMDS = [
+        "docker image push reg/a:1",
+        "docker buildx build --push=true -t reg/b:1 .",
+        "docker buildx build --output type=registry -t reg/c:1 .",
+        "docker buildx build -o type=image,name=reg/d:1,push=true .",
+        "docker buildx build --push=false -t reg/no:1 .",
+        "docker buildx build --output type=image,push=false -t reg/no:2 .",
+        "docker buildx build --output type=docker -t reg/no:3 .",
+        "docker image ls",
+    ]
+
+    def test_scans_each_pushing_form_and_skips_the_rest(self):
+        self.fixture("main.json", json.dumps(
+            {"containers": {"native": {"docker": {"cicd": {"cmds": [{"cmd": c} for c in self.CMDS]}}}}}))
+        result, log = self.run_script(dict(self.CRON_ENV))
+        self.assertEqual(result.returncode, 0, msg=result.stderr)
+        scanned = [ln.split()[1] for ln in log.splitlines() if ln.startswith("GRYPE:")]
+        self.assertEqual(scanned, ["reg/a:1", "reg/b:1", "reg/c:1", "reg/d:1"])
 
 
 class ProvenanceTest(Base):
@@ -758,6 +894,99 @@ class ResolveRaceTest(Base):
         self.assertIn("get-json: Error: failed to fetch component JSON", result.stderr)
         self.assertNotIn("Usage:", result.stderr)
         self.assertNotIn("--git-sha string", result.stderr)
+
+class DbSourceTest(Base):
+    """`db_auto_update` decides which vulnerability DB the image scans use. Off
+    (the default) they scan the DB baked into the image. On, they download the
+    current DB once per run and scan every image against it. A download that
+    keeps failing fails the run, because a scan against the stale baked DB reads
+    as clean."""
+
+    IMAGES = ["earthly/lunar-hub:abc12345", "earthly/lunar-dashboards:abc12345"]
+    TWO_IMAGE_JSON = json.dumps(
+        {"containers": {"native": {"docker": {"cicd": {"cmds": [
+            {"cmd": f"docker push {IMAGES[0]}"},
+            {"cmd": f"docker push {IMAGES[1]}"},
+        ]}}}}}
+    )
+
+    def setUp(self):
+        super().setUp()
+        self.fixture("main.json", self.TWO_IMAGE_JSON)
+        # Logs the DB env on every call. `db update` fails while the countdown in
+        # $DB_UPDATE_FAIL is non-zero (-1 = always).
+        self._stub(
+            "grype",
+            textwrap.dedent(
+                """\
+                #!/bin/sh
+                printf 'GRYPE: %s | cache=%s auto=%s\\n' "$*" "$GRYPE_DB_CACHE_DIR" "$GRYPE_DB_AUTO_UPDATE" >> "$CAPTURE"
+                if [ "$1" = "db" ] && [ "$2" = "update" ]; then
+                  if [ -n "$DB_UPDATE_FAIL" ] && [ -f "$DB_UPDATE_FAIL" ]; then
+                    n=$(cat "$DB_UPDATE_FAIL")
+                    if [ "$n" -ne 0 ]; then
+                      [ "$n" -gt 0 ] && echo $((n - 1)) > "$DB_UPDATE_FAIL"
+                      echo "failed to download the vulnerability DB" >&2
+                      exit 1
+                    fi
+                  fi
+                  exit 0
+                fi
+                cat "$MOCK_DIR/grype-results.json"
+                """
+            ),
+        )
+
+    def failing_db_updates(self, n):
+        path = os.path.join(self.tmp, "db-update-fail")
+        with open(path, "w") as f:
+            f.write(str(n))
+        return {"DB_UPDATE_FAIL": path}
+
+    @staticmethod
+    def grype_calls(log):
+        return [ln[len("GRYPE: "):] for ln in log.splitlines() if ln.startswith("GRYPE:")]
+
+    def env(self, **extra):
+        return dict(self.CRON_ENV, LUNAR_CONTAINER_SCAN_TEST_BACKOFF_STEP="1", **extra)
+
+    def test_baked_db_by_default(self):
+        result, log = self.run_script(self.env())
+        self.assertEqual(result.returncode, 0, msg=result.stderr)
+        self.assertEqual(self.grype_calls(log), [
+            f"{ref} -o json | cache=/opt/grype/db auto=false" for ref in self.IMAGES])
+
+    def test_auto_update_downloads_once_then_scans_every_image_against_it(self):
+        result, log = self.run_script(self.env(LUNAR_VAR_DB_AUTO_UPDATE="true"))
+        self.assertEqual(result.returncode, 0, msg=result.stderr)
+        self.assertEqual(self.grype_calls(log), [
+            "db update | cache=/var/tmp/lunar-grype-db auto=",
+        ] + [f"{ref} -o json | cache=/var/tmp/lunar-grype-db auto=false" for ref in self.IMAGES])
+        scan = self.collected(log, ".container_scan")
+        self.assertEqual([i["image"] for i in scan["images"]], self.IMAGES)
+
+    def test_a_transient_download_failure_is_retried(self):
+        env = self.env(LUNAR_VAR_DB_AUTO_UPDATE="true", **self.failing_db_updates(1))
+        result, log = self.run_script(env)
+        self.assertEqual(result.returncode, 0, msg=result.stderr)
+        calls = self.grype_calls(log)
+        self.assertEqual([c.split(" | ")[0] for c in calls],
+                         ["db update", "db update"] + [f"{ref} -o json" for ref in self.IMAGES])
+
+    def test_a_failed_download_fails_the_run_instead_of_scanning_stale(self):
+        env = self.env(LUNAR_VAR_DB_AUTO_UPDATE="true", **self.failing_db_updates(-1))
+        result, log = self.run_script(env)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("not scanning against the stale image-baked DB", result.stderr)
+        self.assertEqual([c.split(" | ")[0] for c in self.grype_calls(log)], ["db update"] * 3)
+        self.assertIsNone(self.collected(log, ".container_scan"))
+
+    def test_nothing_pushed_downloads_nothing(self):
+        self.fixture("main.json", self.NO_PUSH_JSON)
+        result, log = self.run_script(self.env(LUNAR_VAR_DB_AUTO_UPDATE="true"))
+        self.assertEqual(result.returncode, 0, msg=result.stderr)
+        self.assertEqual(self.grype_calls(log), [])
+
 
 if __name__ == "__main__":
     unittest.main()

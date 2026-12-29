@@ -27,7 +27,7 @@ Lunar connects to your engineering ecosystem through two integration points:
 
 1. **GitHub App**: A one-click installation that monitors your code repositories, reacts to code changes, and provides PR feedback.
 
-2. **CI/CD Agent**: A lightweight agent that runs alongside your CI/CD runners and detects pipeline processes via syscalls. Compatible with all major CI vendors.
+2. **CI/CD Tracer**: A lightweight tracer that runs alongside your CI/CD runners and detects pipeline processes via syscalls. Compatible with all major CI vendors.
 
 Both integrations are centralized—no repo-by-repo setup required.
 
@@ -76,7 +76,7 @@ Guardrails are your engineering standards expressed as code. They verify that ap
 - CODEOWNERS files must be valid
 - SBOMs must be generated for compliance
 
-Lunar includes 200+ pre-built guardrails across categories like testing, security, compliance, operational readiness, and infrastructure. You can also create custom guardrails for your unique standards.
+Lunar includes [300+ pre-built guardrails](https://earthly.dev/lunar/guardrails/) across categories like testing, security, compliance, operational readiness, and infrastructure. You can also create custom guardrails for your unique standards.
 
 ### Gradual Enforcement
 

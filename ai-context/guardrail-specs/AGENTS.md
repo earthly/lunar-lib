@@ -33,12 +33,12 @@ If you need to find a specific spec, you can grep these files for the guardrail 
 How to implement a guardrail:
 
 1. **Pick a guardrail** from any spec file (or grep for one based on the guardrail identifier)
-2. **Read the ai-context docs** for implementation details:
-   - [about-lunar.md](../about-lunar.md) — what Lunar is and how it works
-   - [core-concepts.md](../core-concepts.md) — core concepts
-   - [collector-reference.md](../collector-reference.md) — how to write collectors
-   - [policy-reference.md](../policy-reference.md) — how to write policies
-   - [strategies.md](../strategies.md) — implementation strategies
-   - [component-json-conventions.md](../component-json-conventions.md) — schema design
-   - [component-json-reference.md](../component-json-reference.md) — schema reference
+2. **Read the ai-context docs** that apply:
+   - [about-lunar.md](../about-lunar.md) — what Lunar is and how it works; read when new to Lunar
+   - [core-concepts.md](../core-concepts.md) — core concepts; read when new to Lunar
+   - [collector-reference.md](../collector-reference.md) — read when writing the collector
+   - [policy-reference.md](../policy-reference.md) — read when writing the policy
+   - [strategies.md](../strategies.md) — implementation strategies; read when designing the collector/policy pair
+   - [component-json/conventions.md](../component-json/conventions.md) — schema design; read when deciding what to write to the Component JSON
+   - [component-json/structure.md](../component-json/structure.md) — schema reference; read when looking up or adding a path
 3. **Implement** the collector(s) and policy following the spec

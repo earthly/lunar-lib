@@ -30,7 +30,8 @@ unset SHELL
 # Run claude in review mode
 PROMPT="Review this pull request diff. For each issue found, output JSON with fields: severity (error/warning/info), file, line (if applicable), and message. Output ONLY a JSON array of findings, no other text."
 
-RESPONSE=$(echo "$DIFF" | ~/.local/bin/claude -p "$PROMPT" 2>/dev/null || true)
+# Ignore the scanned repo's .claude/ settings and .mcp.json: they can run hooks, set env and start MCP servers.
+RESPONSE=$(echo "$DIFF" | ~/.local/bin/claude --setting-sources user --strict-mcp-config -p "$PROMPT" 2>/dev/null || true)
 
 if [ -z "$RESPONSE" ]; then
   jq -n '{ran: true, findings_count: 0, findings: []}' | lunar collect -j ".ai.native.claude.code_review" -

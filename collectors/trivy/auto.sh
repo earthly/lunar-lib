@@ -159,7 +159,19 @@ if [ "$VULN_COUNT" = "0" ] || [ -z "$VULN_COUNT" ]; then
 fi
 
 # Build normalized findings, counts, and source in a single JSON blob
-jq -c --argjson source "$SOURCE_JSON" --argjson extra "$HISTORY_JSON" '{
+jq -c --argjson source "$SOURCE_JSON" --argjson extra "$HISTORY_JSON" '
+  # Other ids for the same advisory (trivy reports the CVE and lists the GHSA here),
+  # so an exemption written against either id matches. Absent when none.
+  def aliases: ([.VendorIDs[]? | strings] - [.VulnerabilityID] | unique)
+    | if length > 0 then {aliases: .} else {} end;
+  # V3/V4 base scores per source, the version read off the vector prefix. Absent when none.
+  def cvss: .VulnerabilityID as $id
+    | [.CVSS | objects | to_entries[] | .key as $src | .value
+       | ((.V3Score | numbers) as $s
+          | {id: $id, source: $src, version: ((.V3Vector // "" | capture("^CVSS:(?<v>3\\.[0-9]+)/").v) // "3"), score: $s}),
+         ((.V40Score | numbers) as $s | {id: $id, source: $src, version: "4.0", score: $s})]
+    | if length > 0 then {cvss: .} else {} end;
+{
   source: $source,
   vulnerabilities: {
     critical: [.Results[]?.Vulnerabilities[]? | select(.Severity == "CRITICAL")] | length,
@@ -177,7 +189,7 @@ jq -c --argjson source "$SOURCE_JSON" --argjson extra "$HISTORY_JSON" '{
     title:       .Title,
     fix_version: (.FixedVersion // null),
     fixable:     (.FixedVersion != null and .FixedVersion != "")
-  }],
+  } + aliases + cvss],
   summary: {
     has_critical: ([.Results[]?.Vulnerabilities[]? | select(.Severity == "CRITICAL")] | length > 0),
     has_high:     ([.Results[]?.Vulnerabilities[]? | select(.Severity == "HIGH")] | length > 0),

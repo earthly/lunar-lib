@@ -41,7 +41,7 @@ Before running a release, verify:
 | Working tree is clean | `git status --porcelain` → empty |
 | HEAD is what you want to release | `git log --oneline -5` — confirm the latest commits are what the human expects |
 | No existing branch/tag for this version | `git tag -l vX.Y.Z`, `git branch -a \| grep vX.Y.Z`, and `git ls-remote --refs origin \| grep vX.Y.Z` → all empty |
-| CI is green on main | `gh pr checks` or check the latest workflow run on main |
+| CI is green on main | `gh pr checks` or check the latest workflow run on main. A failed `retag-main` alone doesn't block a release if `record pushed images for CVE scan` passed |
 
 ### Version numbering
 
@@ -81,20 +81,20 @@ cd /path/to/lunar-lib    # must be repo root
 The script handles everything:
 
 1. **Validates** the version format (must match `^v[0-9]+\.[0-9]+\.[0-9]+$`)
-2. **Checks** working tree is clean, no duplicate branch/tag
+2. **Checks** working tree is clean, no duplicate branch/tag, that main's CI recorded `HEAD`'s images for Lunar to scan (`record pushed images for CVE scan` succeeded), and that every `SCRIPTS_VERSION` pin is the newest `earthly/lunar-scripts` release (if not, merge Renovate's `lunar-scripts base` PR first)
 3. **Creates** local branch `vX.Y.Z`
-4. **Generates the CHANGELOG section** — `scripts/gen-changelog-section.sh` reads the commits in `<previous-tag>..HEAD` and splices a `## [X.Y.Z]` section plus its compare link into `CHANGELOG.md`, before the pin commit, so the tag carries it
+4. **Generates the CHANGELOG** — `scripts/gen-changelog-section.sh` reads the commits in `<previous-tag>..HEAD` and writes `CHANGELOG.md` as the previous tag's file plus a `## [X.Y.Z]` section and its compare link, before the pin commit. Only the tag carries the full file; main's `CHANGELOG.md` is a pointer to the releases, so nothing goes back to main
 5. **Rewrites manifests** — all `lunar-*.yml` files: changes `earthly/lunar-lib:*-main` → `earthly/lunar-lib:*-vX.Y.Z`
 6. **Rewrites starter packs** — all `starter-packs/**/*.yml` files: changes `@<anything>` → `@vX.Y.Z`
 7. **Verifies** no unrewritten `-main` image refs or unpinned starter-pack refs remain
 8. **Commits** with message `Pin images for vX.Y.Z`
 9. **Creates** git tag `vX.Y.Z`
 10. **Pushes** both the branch and tag to origin
-11. **Restores** your previous branch, then pushes `release-changelog-vX.Y.Z` — the same CHANGELOG change, for main
+11. **Restores** your previous branch
 
 If the script exits non-zero, do **not** re-run it. See [Troubleshooting](#troubleshooting).
 
-**Do not hand-edit `CHANGELOG.md`.** There is no `[Unreleased]` section and feature PRs never touch the file — an entry is a PR title, recorded when the version ships. A probe blocks agent edits to it. Hand-appending is what put six entries under an already-released heading: the version roll inserted a `## [X.Y.Z]` header directly above the list an in-flight PR was written against, so it merged into the shipped section with no conflict and nothing to flag it.
+**Do not hand-edit `CHANGELOG.md`.** main's copy only points at the releases, and feature PRs never touch it: an entry is a PR title, written onto the tag when the version ships. A probe flags agent edits that add a section or an entry there.
 
 ### Step 3: Monitor CI
 
@@ -106,12 +106,14 @@ gh run list --branch vX.Y.Z --limit 3
 gh run watch <run-id>
 ```
 
-CI runs three jobs:
+CI runs these jobs:
 - **+test** — runs `earthly --ci +test`
 - **+lint** — runs `earthly --ci +lint`
 - **+all (build-and-push)** — builds every plugin image and pushes to Docker Hub with the `vX.Y.Z` tag
+- **release gate** — runs `lunar policy ok-release` on the main commit the branch was cut from, before **+all** runs. It fails if any release-blocking policy fails there (e.g. `image-cve`), or if main never recorded that commit's images
+- **record pushed images for CVE scan** — tells the internal Hub which images to scan
 
-All three must pass. If any fail:
+All must pass. A red **release gate** means Lunar blocked the release and no image was pushed. Don't create the GitHub Release or announce it: fix it on `main` and cut the next patch. If any job fails:
 
 ```bash
 gh run view <run-id> --log-failed
@@ -144,7 +146,7 @@ After CI passes and images are verified, create a GitHub Release to document wha
    git log --oneline <previous-tag>..vX.Y.Z
    ```
 
-   This is the same range `gen-changelog-section.sh` used in Step 2, so read the generated `## [X.Y.Z]` section alongside these notes. Its bucketing is inferred from commit subjects — move any misfiled line, and keep the two renderings saying the same thing.
+   This is the same range `gen-changelog-section.sh` used in Step 2, so read the generated `## [X.Y.Z]` section on the tag alongside these notes. Its bucketing is inferred from commit subjects and the tag is final, so these notes are where a misfiled change gets its right bucket.
 
 2. **Categorize changes** into these sections:
    - **New Collectors** — newly added collectors (include status: beta, experimental, stable)
@@ -177,8 +179,6 @@ After CI passes and images are verified, create a GitHub Release to document wha
    **Important:** When running this, the `EOF` delimiter must be at column 0 (no leading spaces). The indentation above is for markdown readability only — in your actual shell command, left-align `EOF`.
 
    Omit empty sections. Link PR numbers where applicable.
-
-4. **Open the CHANGELOG PR into main.** The tag already carries the section; main does not, because the release branch is never merged back. `release.sh` pushed `release-changelog-vX.Y.Z` for exactly this. Fix any bucketing you corrected above on that branch first, then open it against `main` with your usual PR tool and add the release requester as reviewer. Nothing else touches `CHANGELOG.md`, so it cannot conflict.
 
 ### Step 6: Notify
 
@@ -262,7 +262,9 @@ For release branches, the `build-and-push` job:
 4. Earthly builds every `+image` target listed in the root `Earthfile` `+all` target, passing `VERSION` as a build arg
 5. Each plugin's Earthfile uses `SAVE IMAGE --push earthly/lunar-lib:{name}-$VERSION`
 
-On `main` branch only, CI also pushes images tagged with the short git SHA (first 8 chars).
+On `main`, `build-and-push` runs `+all` once with `--VERSION` set to the short git SHA (first 8 chars), so it pushes `{name}-<sha>` images. The `retag-main` job then points each `{name}-main` tag at the same manifest with `docker buildx imagetools create`, so the two tags share a digest. Before retagging it checks that `main` still points at that commit, and skips with a notice if not (a newer push or a force-push). A newer main run cancels it mid-retag. If some retags fail, the job lists them. Those `-main` tags keep pointing at their earlier image (usually the previous main commit's) until a later run retags them. A tag reported failed after a timeout may still have moved. `record pushed images for CVE scan` records the `{name}-<sha>` refs and doesn't wait for `retag-main`.
+
+If `retag-main` fails, re-run it only while `main` still points at that commit. A re-run of an older main run joins the same concurrency group and can cancel a newer main run that is still in progress, CVE record included.
 
 ### Required secrets (configured in GitHub repo settings)
 
@@ -271,6 +273,7 @@ On `main` branch only, CI also pushes images tagged with the short git SHA (firs
 | `EARTHLY_TOKEN` | Earthly Cloud auth for builds |
 | `DOCKERHUB_USERNAME` | Docker Hub login |
 | `DOCKERHUB_TOKEN` | Docker Hub auth |
+| `LUNAR_INTERNAL_HUB_TOKEN` | Hub auth for the push record and the release gate (with the `LUNAR_HUB_HOST` repo *variable*) |
 | `SLACK_BOT_TOKEN` | Slack bot token for posting to #team-eng (agent runtime env, not a GitHub secret) |
 
 The CI secrets (`EARTHLY_TOKEN`, Docker Hub) are configured in GitHub repo settings. `SLACK_BOT_TOKEN` is an agent runtime credential available in the agent's shell environment.
@@ -279,9 +282,9 @@ The CI secrets (`EARTHLY_TOKEN`, Docker Hub) are configured in GitHub repo setti
 
 ## File Changes Made by the Release Script
 
-### CHANGELOG section (`CHANGELOG.md`)
+### CHANGELOG (`CHANGELOG.md`)
 
-`scripts/gen-changelog-section.sh vX.Y.Z --write` adds the version's section and compare link. Run it without `--write` to preview. Commit subjects become entries with `[ENG-NNNN]` and workflow markers stripped — this is a public repo, ticket ids stay out of the file. The `Pin images` commit and any legacy `CHANGELOG:` roll commit are skipped.
+`scripts/gen-changelog-section.sh vX.Y.Z --write` writes `CHANGELOG.md` on the release branch as the previous tag's file plus the version's section and compare link. Run it without `--write` to preview. Commit subjects become entries with `[ENG-NNNN]` and workflow markers stripped — this is a public repo, ticket ids stay out of the file. The `Pin images` commit and any legacy `CHANGELOG:` roll commit are skipped.
 
 ### Manifest rewrites (`lunar-*.yml`)
 

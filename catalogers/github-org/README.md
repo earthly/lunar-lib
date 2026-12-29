@@ -14,7 +14,7 @@ This cataloger writes to the following Catalog JSON paths:
 |------|------|-------------|
 | `.components[*].owner` | string | Default owner (if `default_owner` is configured) |
 | `.components[*].domain` | string | Default domain (if `default_domain` is configured) |
-| `.components[*].tags[]` | array | GitHub topics with prefix (e.g., `gh-backend`) |
+| `.components[*].tags[]` | array | GitHub topics with prefix (e.g., `gh-backend`), plus `host:<host>` and `org:<org>` if `include_host_org_tags` is on |
 | `.components[*].meta.description` | string | Repository description |
 | `.components[*].meta.visibility` | string | Repository visibility (public, private, internal) |
 | `.components[*].meta.archived` | string | Whether the repository is archived ("true"/"false") |
@@ -79,6 +79,7 @@ Add to your `lunar-config.yml`:
 ```yaml
 catalogers:
   - uses: github://earthly/lunar-lib/catalogers/github-org@v1.0.0
+    include: [repos]
     with:
       org_name: "acme-corp"
 ```
@@ -88,6 +89,7 @@ catalogers:
 ```yaml
 catalogers:
   - uses: github://earthly/lunar-lib/catalogers/github-org@v1.0.0
+    include: [repos]
     with:
       org_name: "acme-corp"
       include_public: "true"
@@ -116,6 +118,7 @@ empty placeholder repositories in the catalog anyway, opt in explicitly:
 ```yaml
 catalogers:
   - uses: github://earthly/lunar-lib/catalogers/github-org@v1.0.0
+    include: [repos]
     with:
       org_name: "acme-corp"
       include_empty: "true"
@@ -129,6 +132,7 @@ set `github_host` to your GHE hostname:
 ```yaml
 catalogers:
   - uses: github://earthly/lunar-lib/catalogers/github-org@v1.0.0
+    include: [repos]
     with:
       org_name: "acme-corp"
       github_host: "github.acme.com"
@@ -141,11 +145,36 @@ any trailing path are stripped automatically. Authentication for a GHE host uses
 not set — so a github.com and a GHE server can use distinct credentials. Component
 IDs reflect the host, so a repo on GHE is keyed as `github.acme.com/<org>/<repo>`.
 
+### Host and Org Tags
+
+Set `include_host_org_tags: "true"` to tag each repository with its host and organization, so other imports can target them:
+
+```yaml
+catalogers:
+  - uses: github://earthly/lunar-lib/catalogers/github-org@v1.0.0
+    include: [repos]
+    with:
+      org_name: "acme-corp"
+      github_host: "github.acme.com"
+      include_host_org_tags: "true"   # host:github.acme.com, org:acme-corp
+
+policies:
+  - uses: github://earthly/lunar-lib/policies/repo-boilerplate@v1.0.0
+    include: [codeowners-exists]
+    on: "host:github.acme.com AND org:acme-corp"
+    enforcement: block-pr
+```
+
+- Both values are lowercased, and `tag_prefix` doesn't apply, so the `backstage` cataloger's `include_host_org_tags` produces the same tags.
+- Use the full hostname. In `on:`, `.` separates tag levels, so `host:github` also matches `host:github.acme.com`.
+- You don't need these tags to use a different GitHub App per host or organization: one `github_app` name can hold an App for each.
+
 ### Include Only Specific Repos
 
 ```yaml
 catalogers:
   - uses: github://earthly/lunar-lib/catalogers/github-org@v1.0.0
+    include: [repos]
     with:
       org_name: "acme-corp"
       include_repos: "api-*,backend-*,frontend-*"
@@ -163,6 +192,7 @@ catalog by **GitHub topic**. Tag the repos you want cataloged (e.g. add the
 ```yaml
 catalogers:
   - uses: github://earthly/lunar-lib/catalogers/github-org@v1.0.0
+    include: [repos]
     with:
       org_name: "acme-corp"
       allowed_topics: "lunar"          # only repos carrying the `lunar` topic
@@ -179,6 +209,10 @@ catalogers:
 Topics are matched exactly (case-sensitive) against the repository's GitHub
 topics, and both lists compose with the visibility and name-pattern
 (`include_repos` / `exclude_repos`) filters — a repo must pass all of them.
+
+### GitHub App
+
+To use a token from a GitHub App instead of `GH_TOKEN` (or `GH_ENTERPRISE_TOKEN`), add the App with `lunar github-app add` and set `github_app` to its name. Grant it read access to Metadata; a token request for a permission the App lacks fails, and the cataloger falls back to the secret. It must be installed on all of the org's repositories: on a "selected repositories" install the cataloger can't list the whole org, so it ignores the App and uses the token secret, or fails with `github_app_only`.
 
 ## Source System
 

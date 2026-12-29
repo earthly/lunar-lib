@@ -3,9 +3,12 @@ VERSION 0.8
 # Unit tests for the AI policy checks. Wired into the root +test target.
 # (No image: target — the ai policy runs on the shared base image.)
 test:
-    FROM python:3.12-alpine
+    # The Python the shared base image (lunar-scripts) runs.
+    FROM python:3.14-alpine
     WORKDIR /workspace
     COPY requirements.txt .
     RUN pip install --no-cache-dir -r requirements.txt
-    COPY *.py .
-    RUN python -m unittest test_ai_policies -v
+    # Test-only dependency and its dependency, not part of the policy's requirements.
+    RUN pip install --no-cache-dir hypothesis==6.170.27 sortedcontainers==2.4.0
+    COPY *.py lunar-policy.yml .
+    RUN python -m unittest test_ai_policies test_properties -v

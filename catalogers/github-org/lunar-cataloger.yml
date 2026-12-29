@@ -148,6 +148,14 @@ inputs:
       lunar-config.yml still wins on merge.
     default: ""
 
+  include_host_org_tags:
+    description: |
+      When `true`, tags each repository with its Git host and organization,
+      lowercased: e.g. `host:github.com` and `org:acme`. Target them with
+      `on: "host:github.com AND org:acme"`. `tag_prefix` doesn't apply to
+      them, so they match the same tags from the `backstage` cataloger.
+    default: "false"
+
   max_repos:
     description: |
       Maximum repositories to fetch for the organization. Repository listing
@@ -156,3 +164,8 @@ inputs:
       one. If a fetch returns exactly this many repositories, the cataloger warns
       that results may be truncated.
     default: "10000"
+  github_app:
+    description: GitHub App to mint API tokens from, by its name in `lunar github-app add` (e.g. `lunar-lib`). Unset, the plugin uses the GH_TOKEN (or, on GitHub Enterprise Server, GH_ENTERPRISE_TOKEN) secret without calling the Hub; set, the secret is the fallback when the App can't mint a token. The App must be installed on all of the org's repositories.
+  github_app_only:
+    description: Fail instead of falling back to the GH_TOKEN (or, on GitHub Enterprise Server, GH_ENTERPRISE_TOKEN) secret, to check the `github_app` App works before the secret is removed.
+    default: "false"

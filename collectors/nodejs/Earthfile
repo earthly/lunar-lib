@@ -1,19 +1,59 @@
 VERSION 0.8
 
+# The *-packed-entrypoints.sh tests pack with the real package managers and read the
+# archives with Node.js and tar, so they run on +image, which has Node.js, npm and tar.
+# pnpm and Yarn are installed here only, not in the published image. Wired into the
+# root +test target.
+test:
+    FROM --pass-args +image
+    WORKDIR /workspace
+    ARG PNPM9_VERSION=9.15.9
+    ARG PNPM10_VERSION=10.34.9
+    ARG YARN1_VERSION=1.22.22
+    ARG YARN4_VERSION=4.19.0
+    ARG TARGETARCH
+    # The standalone pnpm comes from its platform package: npm 12 doesn't run the
+    # @pnpm/exe install script that would put the binary in place.
+    RUN PNPM_ARCH=$(echo "${TARGETARCH}" | sed 's/amd64/x64/') && \
+        npm install --global --silent --prefix /opt/pnpm9 "pnpm@${PNPM9_VERSION}" && \
+        npm install --global --silent --prefix /opt/pnpm10 "pnpm@${PNPM10_VERSION}" && \
+        npm install --global --silent --prefix /opt/pnpm-exe "@pnpm/linux-${PNPM_ARCH}@${PNPM10_VERSION}" && \
+        npm install --global --silent --prefix /opt/yarn1 "yarn@${YARN1_VERSION}" && \
+        npm install --global --silent --prefix /opt/yarn4 "@yarnpkg/cli-dist@${YARN4_VERSION}"
+    ENV PNPM9=/opt/pnpm9/bin/pnpm
+    ENV PNPM10=/opt/pnpm10/bin/pnpm
+    ENV PNPM_EXE=/opt/pnpm-exe/bin/pnpm
+    ENV YARN1=/opt/yarn1/bin/yarn
+    ENV YARN4=/opt/yarn4/bin/yarn
+    RUN "$PNPM9" --version && "$PNPM10" --version && "$PNPM_EXE" --version && "$YARN1" --version && "$YARN4" --version
+    COPY packed-entrypoints.sh npm-packed-entrypoints.sh pnpm-packed-entrypoints.sh yarn-packed-entrypoints.sh inspect-packed-entrypoints.mjs .
+    COPY --dir test .
+    RUN cd test && python3 -m unittest discover -v
+
 image:
     # Use Debian variant for glibc compatibility with Node.js binaries
-    ARG SCRIPTS_VERSION=1.1.6-debian
+    ARG SCRIPTS_VERSION=1.1.26-debian
     FROM earthly/lunar-scripts:$SCRIPTS_VERSION
 
     # apt-get upgrade: pull in the OS security fixes Debian has published for the
     # pinned lunar-scripts base (it only installs, never upgrades — see the root
     # Earthfile's base-image for the alpine twin of this). RUN --no-cache so the
     # upgrade re-runs every build instead of coming out of the layer cache.
-    RUN --no-cache apt-get update && apt-get upgrade -y && rm -rf /var/lib/apt/lists/*
+    # git + safe.directory, as in the root base-image: project detection falls
+    # back to `git ls-files` when the repo has no root package.json.
+    # protocol.*.allow=user refuses submodule fetches, which CVE-2026-111760 needs
+    # and Debian's git 2.47.3 is unpatched for. Drop it once Debian ships the fix.
+    # curl goes: no script here runs it, and Debian is slow to fix its CVEs.
+    RUN --no-cache apt-get update && apt-get upgrade -y && \
+        apt-get install -y --no-install-recommends git && \
+        apt-get purge -y --autoremove curl && \
+        rm -rf /var/lib/apt/lists/* && \
+        git config --system --add safe.directory '*' && \
+        for p in https http ssh git; do git config --system "protocol.$p.allow" user; done
 
     # Install Node.js (download from official source for latest LTS)
     # renovate: datasource=node-version depName=node
-    ARG NODE_VERSION=22.23.2
+    ARG NODE_VERSION=22.24.0
     ARG TARGETARCH
     RUN ARCH=$(echo "${TARGETARCH}" | sed 's/amd64/x64/') && \
         wget -q "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-${ARCH}.tar.gz" -O node.tar.gz && \
@@ -23,7 +63,7 @@ image:
     # The npm bundled with Node 22 (10.9.x) vendors tar < 7.5.19, which grype flags
     # critical (GHSA-23hp-3jrh-7fpw); npm 12 depends on tar ^7.5.19.
     # renovate: datasource=npm depName=npm
-    ARG NPM_VERSION=12.0.2
+    ARG NPM_VERSION=12.2.3
     RUN npm install -g "npm@${NPM_VERSION}"
 
     # Verify installation

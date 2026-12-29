@@ -34,6 +34,13 @@ check_disallowed_tag_patterns = load_policy("disallowed-tag-patterns")
 check_domain_exists = load_policy("domain-exists")
 check_system_exists = load_policy("system-exists")
 check_system_domain_exists = load_policy("system-domain-exists")
+check_system_domain_set = load_policy("system-domain-set")
+check_system_domain_valid = load_policy("system-domain-valid")
+check_system_valid = load_policy("system-valid")
+check_required_link_types = load_policy("required-link-types")
+check_dependencies_documented = load_policy("dependencies-documented")
+check_allowed_types = load_policy("allowed-types")
+check_allowed_lifecycles = load_policy("allowed-lifecycles")
 
 from constraints import (
     parse_required_annotations,
@@ -264,6 +271,150 @@ class TestDisallowedTagPatterns(unittest.TestCase):
             )
 
 
+def catalog_node(metadata=None, spec=None):
+    """Finished node with a catalog file carrying the given metadata and spec."""
+    backstage = {"valid": True}
+    if metadata is not None:
+        backstage["metadata"] = metadata
+    if spec is not None:
+        backstage["spec"] = spec
+    return finished_node({"catalog": {"native": {"backstage": backstage}}})
+
+
+RUNBOOK = {"url": "https://wiki.example.com/runbook", "title": "Runbook", "type": "runbook"}
+DASHBOARD = {"url": "https://grafana.example.com/d/abc", "type": "dashboard"}
+
+
+class TestRequiredLinkTypes(unittest.TestCase):
+    def test_unconfigured_skips(self):
+        check = check_required_link_types(catalog_node(metadata={"links": []}))
+        self.assertTrue(is_skipped(check))
+        self.assertIn("required_link_types", skip_reason(check))
+
+    def test_no_catalog_file_fails_when_configured(self):
+        with policy_vars(required_link_types="runbook"):
+            check = check_required_link_types(finished_node({}))
+            self.assertEqual(check.status, CheckStatus.FAIL)
+            self.assertIn("No catalog-info.yaml", check.failure_reasons[0])
+
+    def test_each_type_present_passes(self):
+        with policy_vars(required_link_types="runbook,dashboard"):
+            node = catalog_node(metadata={"links": [RUNBOOK, DASHBOARD]})
+            self.assertEqual(check_required_link_types(node).status, CheckStatus.PASS)
+
+    def test_missing_type_fails_and_names_it(self):
+        with policy_vars(required_link_types="runbook,dashboard"):
+            check = check_required_link_types(catalog_node(metadata={"links": [DASHBOARD]}))
+            self.assertEqual(check.status, CheckStatus.FAIL)
+            self.assertEqual(len(check.failure_reasons), 1)
+            reason = check.failure_reasons[0]
+            self.assertIn("of type: runbook.", reason)
+            self.assertIn("Present link types: dashboard.", reason)
+
+    def test_title_does_not_stand_in_for_type(self):
+        with policy_vars(required_link_types="runbook"):
+            node = catalog_node(metadata={"links": [{"url": "https://x", "title": "runbook"}]})
+            check = check_required_link_types(node)
+            self.assertEqual(check.status, CheckStatus.FAIL)
+            self.assertIn("Present link types: (none)", check.failure_reasons[0])
+
+    def test_url_is_not_checked(self):
+        # Match on type alone: the url isn't consulted.
+        with policy_vars(required_link_types="runbook"):
+            node = catalog_node(metadata={"links": [{"type": "runbook"}]})
+            self.assertEqual(check_required_link_types(node).status, CheckStatus.PASS)
+
+    def test_matching_is_case_sensitive(self):
+        with policy_vars(required_link_types="runbook"):
+            node = catalog_node(metadata={"links": [{"url": "https://x", "type": "Runbook"}]})
+            check = check_required_link_types(node)
+            self.assertEqual(check.status, CheckStatus.FAIL)
+            self.assertIn("Present link types: Runbook.", check.failure_reasons[0])
+
+    def test_no_links_block_fails(self):
+        with policy_vars(required_link_types="runbook"):
+            check = check_required_link_types(catalog_node(metadata={"name": "x"}))
+            self.assertEqual(check.status, CheckStatus.FAIL)
+
+    def test_malformed_links_fail_without_crashing(self):
+        with policy_vars(required_link_types="runbook"):
+            for links in ("runbook", {"type": "runbook"}, ["runbook", None, {"type": 3}]):
+                with self.subTest(links=links):
+                    check = check_required_link_types(catalog_node(metadata={"links": links}))
+                    self.assertEqual(check.status, CheckStatus.FAIL)
+
+    def test_input_is_trimmed_and_deduplicated(self):
+        with policy_vars(required_link_types=" runbook , runbook,, dashboard "):
+            check = check_required_link_types(catalog_node(metadata={"links": []}))
+            self.assertIn("of type: runbook, dashboard.", check.failure_reasons[0])
+
+
+class TestDependenciesDocumented(unittest.TestCase):
+    def test_off_by_default_skips(self):
+        check = check_dependencies_documented(catalog_node(spec={"type": "service"}))
+        self.assertTrue(is_skipped(check))
+        self.assertIn("require_dependencies", skip_reason(check))
+
+    def test_annotation_alone_does_not_enable(self):
+        with policy_vars(dependencies_annotation="example.com/dependencies"):
+            check = check_dependencies_documented(catalog_node(spec={"type": "service"}))
+            self.assertTrue(is_skipped(check))
+
+    def test_enable_flag_truthiness(self):
+        for raw, enforced in [("true", True), (" TRUE ", True), ("false", False), ("yes", False), ("", False)]:
+            with self.subTest(value=raw):
+                with policy_vars(require_dependencies=raw):
+                    check = check_dependencies_documented(catalog_node(spec={}))
+                    self.assertEqual(not is_skipped(check), enforced)
+
+    def test_no_catalog_file_fails_when_enabled(self):
+        with policy_vars(require_dependencies="true"):
+            check = check_dependencies_documented(finished_node({}))
+            self.assertEqual(check.status, CheckStatus.FAIL)
+            self.assertIn("No catalog-info.yaml", check.failure_reasons[0])
+
+    def test_depends_on_passes(self):
+        # Targets are not resolved, so any non-empty reference counts.
+        with policy_vars(require_dependencies="true"):
+            node = catalog_node(spec={"dependsOn": ["resource:not-in-any-catalog"]})
+            self.assertEqual(check_dependencies_documented(node).status, CheckStatus.PASS)
+
+    def test_missing_or_empty_depends_on_fails(self):
+        with policy_vars(require_dependencies="true"):
+            for spec in ({"type": "service"}, {"dependsOn": []}, {"dependsOn": ["", "  "]}, {"dependsOn": "resource:db"}):
+                with self.subTest(spec=spec):
+                    check = check_dependencies_documented(catalog_node(spec=spec))
+                    self.assertEqual(check.status, CheckStatus.FAIL)
+                    self.assertIn("declares no dependencies", check.failure_reasons[0])
+
+    def test_annotation_passes_when_configured(self):
+        with policy_vars(require_dependencies="true", dependencies_annotation="example.com/dependencies"):
+            node = catalog_node(
+                metadata={"annotations": {"example.com/dependencies": "resource:db, component:auth"}},
+                spec={"type": "service"},
+            )
+            self.assertEqual(check_dependencies_documented(node).status, CheckStatus.PASS)
+
+    def test_annotation_ignored_when_not_configured(self):
+        with policy_vars(require_dependencies="true"):
+            node = catalog_node(
+                metadata={"annotations": {"example.com/dependencies": "resource:db"}},
+                spec={"type": "service"},
+            )
+            self.assertEqual(check_dependencies_documented(node).status, CheckStatus.FAIL)
+
+    def test_blank_annotation_fails_and_names_it(self):
+        with policy_vars(require_dependencies="true", dependencies_annotation="example.com/dependencies"):
+            for value in ("", " , ,", None):
+                with self.subTest(value=value):
+                    annotations = {} if value is None else {"example.com/dependencies": value}
+                    check = check_dependencies_documented(
+                        catalog_node(metadata={"annotations": annotations}, spec={})
+                    )
+                    self.assertEqual(check.status, CheckStatus.FAIL)
+                    self.assertIn("`example.com/dependencies` annotation", check.failure_reasons[0])
+
+
 def refs_node(refs=None):
     """Finished node with an optional .catalog.native.backstage.refs block.
 
@@ -276,6 +427,130 @@ def refs_node(refs=None):
         backstage["refs"] = refs
     data = {"catalog": {"native": {"backstage": backstage}}}
     return Node.from_component_json(data, {"workflows_finished": True})
+
+
+class TestAllowedTypes(unittest.TestCase):
+    def test_unconfigured_skips(self):
+        check = check_allowed_types(catalog_node(spec={"type": "anything"}))
+        self.assertTrue(is_skipped(check))
+        self.assertIn("allowed_types", skip_reason(check))
+
+    def test_no_catalog_file_fails_when_configured(self):
+        with policy_vars(allowed_types="service"):
+            check = check_allowed_types(finished_node({}))
+            self.assertEqual(check.status, CheckStatus.FAIL)
+            self.assertIn("No catalog-info.yaml", check.failure_reasons[0])
+
+    def test_pends_while_collectors_are_running(self):
+        with policy_vars(allowed_types="service"):
+            check = check_allowed_types(Node.from_component_json({}))
+            self.assertEqual(check.status, CheckStatus.PENDING)
+
+    def test_allowed_value_passes(self):
+        with policy_vars(allowed_types="service,website,library"):
+            for value in ("service", "library"):
+                with self.subTest(value=value):
+                    node = catalog_node(spec={"type": value})
+                    self.assertEqual(check_allowed_types(node).status, CheckStatus.PASS)
+
+    def test_value_not_in_list_fails_and_names_it(self):
+        with policy_vars(allowed_types="service,library"):
+            check = check_allowed_types(catalog_node(spec={"type": "website"}))
+            self.assertEqual(check.status, CheckStatus.FAIL)
+            self.assertEqual(len(check.failure_reasons), 1)
+            self.assertIn(
+                "spec.type 'website' is not one of the allowed types: service, library.",
+                check.failure_reasons[0],
+            )
+
+    def test_matching_is_case_sensitive(self):
+        with policy_vars(allowed_types="service"):
+            check = check_allowed_types(catalog_node(spec={"type": "Service"}))
+            self.assertEqual(check.status, CheckStatus.FAIL)
+            self.assertIn("'Service'", check.failure_reasons[0])
+
+    def test_missing_type_fails(self):
+        # Nothing else in the policy checks that spec.type is set.
+        with policy_vars(allowed_types="service"):
+            for spec in (None, {"owner": "team-a"}, {"type": ""}, {"type": "  "}, {"type": 3}):
+                with self.subTest(spec=spec):
+                    check = check_allowed_types(catalog_node(spec=spec))
+                    self.assertEqual(check.status, CheckStatus.FAIL)
+                    self.assertIn("spec.type is not set", check.failure_reasons[0])
+
+    def test_value_and_input_are_trimmed_and_deduplicated(self):
+        with policy_vars(allowed_types=" service , service,, library "):
+            self.assertEqual(
+                check_allowed_types(catalog_node(spec={"type": " library "})).status,
+                CheckStatus.PASS,
+            )
+            check = check_allowed_types(catalog_node(spec={"type": "website"}))
+            self.assertIn("allowed types: service, library.", check.failure_reasons[0])
+
+
+class TestAllowedLifecycles(unittest.TestCase):
+    def test_unconfigured_skips(self):
+        check = check_allowed_lifecycles(catalog_node(spec={"lifecycle": "anything"}))
+        self.assertTrue(is_skipped(check))
+        self.assertIn("allowed_lifecycles", skip_reason(check))
+
+    def test_no_catalog_file_fails_when_configured(self):
+        with policy_vars(allowed_lifecycles="production"):
+            check = check_allowed_lifecycles(finished_node({}))
+            self.assertEqual(check.status, CheckStatus.FAIL)
+            self.assertIn("No catalog-info.yaml", check.failure_reasons[0])
+
+    def test_pends_while_collectors_are_running(self):
+        with policy_vars(allowed_lifecycles="production"):
+            check = check_allowed_lifecycles(Node.from_component_json({}))
+            self.assertEqual(check.status, CheckStatus.PENDING)
+
+    def test_allowed_value_passes(self):
+        with policy_vars(allowed_lifecycles="production,experimental"):
+            node = catalog_node(spec={"lifecycle": "experimental"})
+            self.assertEqual(check_allowed_lifecycles(node).status, CheckStatus.PASS)
+
+    def test_value_not_in_list_fails_and_names_it(self):
+        with policy_vars(allowed_lifecycles="production,experimental"):
+            check = check_allowed_lifecycles(catalog_node(spec={"lifecycle": "prod"}))
+            self.assertEqual(check.status, CheckStatus.FAIL)
+            self.assertIn(
+                "spec.lifecycle 'prod' is not one of the allowed lifecycles: "
+                "production, experimental.",
+                check.failure_reasons[0],
+            )
+
+    def test_matching_is_case_sensitive(self):
+        with policy_vars(allowed_lifecycles="production"):
+            check = check_allowed_lifecycles(catalog_node(spec={"lifecycle": "Production"}))
+            self.assertEqual(check.status, CheckStatus.FAIL)
+
+    def test_missing_lifecycle_skips_and_names_lifecycle_set(self):
+        with policy_vars(allowed_lifecycles="production"):
+            for spec in (None, {"type": "service"}, {"lifecycle": ""}, {"lifecycle": 3}):
+                with self.subTest(spec=spec):
+                    check = check_allowed_lifecycles(catalog_node(spec=spec))
+                    self.assertTrue(is_skipped(check))
+                    self.assertIn("lifecycle-set", skip_reason(check))
+
+    def test_exactly_one_failure_with_lifecycle_set(self):
+        # The pair splits the work: lifecycle-set owns presence, this check owns
+        # the value. A bad lifecycle fails exactly one of them; a good one, neither.
+        with policy_vars(allowed_lifecycles="production"):
+            for spec, failing in [
+                ({"lifecycle": "production"}, 0),
+                ({"lifecycle": "prod"}, 1),
+                ({"lifecycle": ""}, 1),
+                ({"lifecycle": 3}, 1),
+                ({"type": "service"}, 1),
+            ]:
+                with self.subTest(spec=spec):
+                    node = catalog_node(spec=spec)
+                    statuses = [
+                        check_lifecycle_set(node).status,
+                        check_allowed_lifecycles(node).status,
+                    ]
+                    self.assertEqual(statuses.count(CheckStatus.FAIL), failing)
 
 
 class TestDomainExists(unittest.TestCase):
@@ -388,10 +663,13 @@ class TestSystemDomainExists(unittest.TestCase):
         )
 
     def test_system_without_domain_passes(self):
-        # A System that belongs to no domain is legitimate — not a violation.
+        # No domain means nothing to verify here; `system-domain-set` reports it.
         self.assertEqual(
             check_system_domain_exists(
-                refs_node({"checked": True, "system": {"name": "standalone", "exists": True}})
+                refs_node({
+                    "checked": True,
+                    "system": {"name": "standalone", "exists": True, "has_domain": False},
+                })
             ).status,
             CheckStatus.PASS,
         )
@@ -465,6 +743,372 @@ class TestSystemDomainExists(unittest.TestCase):
             ).status,
             CheckStatus.PASS,
         )
+
+
+class TestSystemDomainSet(unittest.TestCase):
+    """The component's system must itself belong to a domain."""
+
+    def test_unconfigured_skips(self):
+        self.assertTrue(is_skipped(check_system_domain_set(refs_node(None))))
+
+    def test_no_catalog_file_skips(self):
+        self.assertTrue(is_skipped(check_system_domain_set(finished_node({}))))
+
+    def test_no_system_declared_skips(self):
+        # No domain was checked, so not a pass; `system-set` owns "should
+        # spec.system be set", so not a second failure either.
+        check = check_system_domain_set(refs_node({"checked": True}))
+        self.assertTrue(is_skipped(check))
+        self.assertIn("system-set", skip_reason(check))
+
+    def test_system_missing_skips(self):
+        # `system-exists` reports an unresolvable system; skip, don't pass.
+        check = check_system_domain_set(
+            refs_node({"checked": True, "system": {"name": "nope", "exists": False}})
+        )
+        self.assertTrue(is_skipped(check))
+        self.assertIn("'nope'", skip_reason(check))
+        self.assertIn("system-exists", skip_reason(check))
+
+    def test_system_lookup_error_skips(self):
+        check = check_system_domain_set(
+            refs_node({"checked": True, "system": {"name": "payment-platform", "error": "HTTP 502"}})
+        )
+        self.assertTrue(is_skipped(check))
+        self.assertIn("HTTP 502", skip_reason(check))
+
+    def test_system_without_domain_fails_and_names_it(self):
+        check = check_system_domain_set(
+            refs_node({
+                "checked": True,
+                "system": {"name": "team-tools", "exists": True, "has_domain": False},
+            })
+        )
+        self.assertEqual(check.status, CheckStatus.FAIL)
+        self.assertIn("team-tools", check.failure_reasons[0])
+
+    def test_system_with_domain_passes(self):
+        check = check_system_domain_set(
+            refs_node({
+                "checked": True,
+                "system": {"name": "payment-platform", "exists": True, "has_domain": True},
+                "system_domain": {
+                    "name": "payments",
+                    "exists": True,
+                    "via_system": "payment-platform",
+                },
+            })
+        )
+        self.assertEqual(check.status, CheckStatus.PASS)
+        self.assertFalse(is_skipped(check))
+
+    def test_unregistered_domain_fails_and_names_domain_and_system(self):
+        check = check_system_domain_set(
+            refs_node({
+                "checked": True,
+                "system": {"name": "orphan-system", "exists": True, "has_domain": True},
+                "system_domain": {
+                    "name": "ghost-domain",
+                    "exists": False,
+                    "via_system": "orphan-system",
+                },
+            })
+        )
+        self.assertEqual(check.status, CheckStatus.FAIL)
+        self.assertEqual(len(check.failure_reasons), 1)
+        reason = check.failure_reasons[0]
+        self.assertIn("belongs to domain 'ghost-domain', which does not exist", reason)
+        self.assertIn("'orphan-system' System entity", reason)
+
+    def test_domain_lookup_error_skips(self):
+        # A 502 or a rejected credential isn't proof the domain is missing.
+        check = check_system_domain_set(
+            refs_node({
+                "checked": True,
+                "system": {"name": "payment-platform", "exists": True, "has_domain": True},
+                "system_domain": {
+                    "name": "payments",
+                    "error": "HTTP 502",
+                    "via_system": "payment-platform",
+                },
+            })
+        )
+        self.assertTrue(is_skipped(check))
+        self.assertIn("'payments'", skip_reason(check))
+        self.assertIn("HTTP 502", skip_reason(check))
+
+    def test_no_recorded_domain_lookup_skips(self):
+        check = check_system_domain_set(
+            refs_node({
+                "checked": True,
+                "system": {"name": "payment-platform", "exists": True, "has_domain": True},
+            })
+        )
+        self.assertTrue(is_skipped(check))
+        self.assertIn("no lookup recorded", skip_reason(check))
+
+    def test_next_to_system_valid_each_broken_step_fails_once(self):
+        # (system-valid fails, system-domain-set fails)
+        for label, refs, system, expected in (
+            ("healthy", HEALTHY_CHAIN, "payment-platform", (False, False)),
+            ("no spec.system", {"checked": True}, None, (True, False)),
+            ("system missing", SYSTEM_MISSING, "payment-platform", (True, False)),
+            ("system error", SYSTEM_ERROR, "payment-platform", (False, False)),
+            ("system without domain", SYSTEM_NO_DOMAIN, "payment-platform", (False, True)),
+            ("domain missing", DOMAIN_MISSING, "payment-platform", (False, True)),
+            ("domain error", DOMAIN_ERROR, "payment-platform", (False, False)),
+        ):
+            with self.subTest(case=label):
+                node = chain_node(refs, system=system)
+                self.assertEqual(
+                    tuple(
+                        check_fn(node).status == CheckStatus.FAIL
+                        for check_fn in (check_system_valid, check_system_domain_set)
+                    ),
+                    expected,
+                )
+
+    def test_older_collector_without_has_domain_skips(self):
+        # A resolved system with no has_domain is what every collector before
+        # this check writes. Reading that as "no domain" would fail every
+        # component whose collector is pinned to an older release.
+        check = check_system_domain_set(
+            refs_node({"checked": True, "system": {"name": "payment-platform", "exists": True}})
+        )
+        self.assertTrue(is_skipped(check))
+        self.assertIn("predates", skip_reason(check))
+
+
+def chain_node(refs=None, system="payment-platform"):
+    """Finished node for a Component declaring `system`, with optional .refs."""
+    backstage = {"valid": True, "kind": "Component"}
+    if system is not None:
+        backstage["spec"] = {"system": system}
+    if refs is not None:
+        backstage["refs"] = refs
+    return finished_node({"catalog": {"native": {"backstage": backstage}}})
+
+
+# The collector's .refs for each step of component -> System -> Domain.
+HEALTHY_CHAIN = {
+    "checked": True,
+    "system": {"name": "payment-platform", "exists": True, "has_domain": True},
+    "system_domain": {"name": "payments", "exists": True, "via_system": "payment-platform"},
+}
+SYSTEM_MISSING = {"checked": True, "system": {"name": "payment-platform", "exists": False}}
+SYSTEM_ERROR = {"checked": True, "system": {"name": "payment-platform", "error": "HTTP 403"}}
+SYSTEM_NO_DOMAIN = {
+    "checked": True,
+    "system": {"name": "payment-platform", "exists": True, "has_domain": False},
+}
+DOMAIN_MISSING = {
+    "checked": True,
+    "system": {"name": "payment-platform", "exists": True, "has_domain": True},
+    "system_domain": {"name": "tbd", "exists": False, "via_system": "payment-platform"},
+}
+DOMAIN_ERROR = {
+    "checked": True,
+    "system": {"name": "payment-platform", "exists": True, "has_domain": True},
+    "system_domain": {"name": "payments", "error": "HTTP 502", "via_system": "payment-platform"},
+}
+
+
+class TestSystemDomainValid(unittest.TestCase):
+    """The whole component -> System -> Domain chain in one check."""
+
+    def test_whole_chain_passes(self):
+        check = check_system_domain_valid(chain_node(HEALTHY_CHAIN))
+        self.assertEqual(check.status, CheckStatus.PASS)
+        self.assertFalse(is_skipped(check))
+
+    def test_no_catalog_file_fails(self):
+        # Same as `system-set`: importing the policy says the component
+        # should be catalogued.
+        check = check_system_domain_valid(finished_node({}))
+        self.assertEqual(check.status, CheckStatus.FAIL)
+        self.assertIn("No catalog-info.yaml found", check.failure_reasons[0])
+
+    def test_pends_while_collectors_are_running(self):
+        check = check_system_domain_valid(Node.from_component_json({}))
+        self.assertEqual(check.status, CheckStatus.PENDING)
+
+    def test_no_system_declared_skips(self):
+        # `system-set` reports a missing spec.system. This holds whether or not
+        # the collector has a backstage_url.
+        for system in (None, "", "   ", 123):
+            for refs in ({"checked": True}, None):
+                with self.subTest(system=system, refs=refs):
+                    check = check_system_domain_valid(chain_node(refs, system=system))
+                    self.assertTrue(is_skipped(check))
+                    self.assertIn("system-set", skip_reason(check))
+
+    def test_unconfigured_skips(self):
+        check = check_system_domain_valid(chain_node(None))
+        self.assertTrue(is_skipped(check))
+        self.assertIn("backstage_url", skip_reason(check))
+
+    def test_no_recorded_system_lookup_skips(self):
+        check = check_system_domain_valid(chain_node({"checked": True}))
+        self.assertTrue(is_skipped(check))
+        self.assertIn("'payment-platform'", skip_reason(check))
+
+    def test_system_lookup_error_skips(self):
+        # A 403 or an STS failure isn't proof the System is missing.
+        check = check_system_domain_valid(chain_node(SYSTEM_ERROR))
+        self.assertTrue(is_skipped(check))
+        self.assertIn("HTTP 403", skip_reason(check))
+
+    def test_system_missing_fails_and_names_it(self):
+        check = check_system_domain_valid(chain_node(SYSTEM_MISSING))
+        self.assertEqual(check.status, CheckStatus.FAIL)
+        self.assertEqual(len(check.failure_reasons), 1)
+        reason = check.failure_reasons[0]
+        self.assertIn("System 'payment-platform'", reason)
+        self.assertIn("does not exist in the Backstage catalog", reason)
+
+    def test_system_without_domain_fails_and_names_it(self):
+        check = check_system_domain_valid(chain_node(SYSTEM_NO_DOMAIN))
+        self.assertEqual(check.status, CheckStatus.FAIL)
+        reason = check.failure_reasons[0]
+        self.assertIn("System 'payment-platform'", reason)
+        self.assertIn("does not belong to any domain", reason)
+
+    def test_domain_lookup_error_skips(self):
+        check = check_system_domain_valid(chain_node(DOMAIN_ERROR))
+        self.assertTrue(is_skipped(check))
+        self.assertIn("'payments'", skip_reason(check))
+        self.assertIn("HTTP 502", skip_reason(check))
+
+    def test_missing_domain_fails_and_names_domain_and_system(self):
+        check = check_system_domain_valid(chain_node(DOMAIN_MISSING))
+        self.assertEqual(check.status, CheckStatus.FAIL)
+        reason = check.failure_reasons[0]
+        self.assertIn("belongs to domain 'tbd', which does not exist", reason)
+        self.assertIn("'payment-platform' System entity", reason)
+
+    def test_older_collector_still_checks_a_recorded_domain(self):
+        # Collectors before has_domain still write system_domain for a System
+        # that has a domain.
+        for system_domain, expected in (
+            (DOMAIN_MISSING["system_domain"], CheckStatus.FAIL),
+            (HEALTHY_CHAIN["system_domain"], CheckStatus.PASS),
+        ):
+            with self.subTest(domain=system_domain["name"]):
+                check = check_system_domain_valid(chain_node({
+                    "checked": True,
+                    "system": {"name": "payment-platform", "exists": True},
+                    "system_domain": system_domain,
+                }))
+                self.assertEqual(check.status, expected)
+                self.assertFalse(is_skipped(check))
+
+    def test_older_collector_without_domain_entry_skips(self):
+        # Without has_domain, a System with no domain and a collector that
+        # never checked look the same.
+        check = check_system_domain_valid(chain_node({
+            "checked": True,
+            "system": {"name": "payment-platform", "exists": True},
+        }))
+        self.assertTrue(is_skipped(check))
+        self.assertIn("predates", skip_reason(check))
+
+    def test_fails_exactly_where_a_separate_check_fails(self):
+        # One check for what system-exists, system-domain-set and
+        # system-domain-exists report separately.
+        separate = (check_system_exists, check_system_domain_set, check_system_domain_exists)
+        for label, refs, system in (
+            ("healthy", HEALTHY_CHAIN, "payment-platform"),
+            ("system missing", SYSTEM_MISSING, "payment-platform"),
+            ("system error", SYSTEM_ERROR, "payment-platform"),
+            ("system without domain", SYSTEM_NO_DOMAIN, "payment-platform"),
+            ("domain missing", DOMAIN_MISSING, "payment-platform"),
+            ("domain error", DOMAIN_ERROR, "payment-platform"),
+            ("unconfigured", None, "payment-platform"),
+            ("no spec.system", {"checked": True}, None),
+        ):
+            with self.subTest(case=label):
+                node = chain_node(refs, system=system)
+                self.assertEqual(
+                    check_system_domain_valid(node).status == CheckStatus.FAIL,
+                    any(fn(node).status == CheckStatus.FAIL for fn in separate),
+                )
+
+
+class TestSystemValid(unittest.TestCase):
+    """spec.system is set, then it resolves to a System, in one check."""
+
+    def test_set_and_resolved_passes(self):
+        check = check_system_valid(chain_node(HEALTHY_CHAIN))
+        self.assertEqual(check.status, CheckStatus.PASS)
+        self.assertFalse(is_skipped(check))
+
+    def test_no_catalog_file_fails(self):
+        check = check_system_valid(finished_node({}))
+        self.assertEqual(check.status, CheckStatus.FAIL)
+        self.assertIn("No catalog-info.yaml found", check.failure_reasons[0])
+
+    def test_pends_while_collectors_are_running(self):
+        check = check_system_valid(Node.from_component_json({}))
+        self.assertEqual(check.status, CheckStatus.PENDING)
+
+    def test_unset_system_fails_with_or_without_backstage_url(self):
+        # Step one needs no Backstage lookup, so it fails even unconfigured.
+        for system in (None, "", "   ", 123):
+            for refs in ({"checked": True}, None):
+                with self.subTest(system=system, refs=refs):
+                    check = check_system_valid(chain_node(refs, system=system))
+                    self.assertEqual(check.status, CheckStatus.FAIL)
+                    self.assertEqual(len(check.failure_reasons), 1)
+                    self.assertIn("spec.system is not set", check.failure_reasons[0])
+
+    def test_unconfigured_skips_a_set_system(self):
+        check = check_system_valid(chain_node(None))
+        self.assertTrue(is_skipped(check))
+        self.assertIn("backstage_url", skip_reason(check))
+
+    def test_no_recorded_system_lookup_skips(self):
+        check = check_system_valid(chain_node({"checked": True}))
+        self.assertTrue(is_skipped(check))
+        self.assertIn("'payment-platform'", skip_reason(check))
+
+    def test_lookup_error_skips(self):
+        # A 403 or an STS failure isn't proof the System is missing.
+        check = check_system_valid(chain_node(SYSTEM_ERROR))
+        self.assertTrue(is_skipped(check))
+        self.assertIn("HTTP 403", skip_reason(check))
+
+    def test_unresolved_system_fails_and_names_it(self):
+        check = check_system_valid(chain_node(SYSTEM_MISSING))
+        self.assertEqual(check.status, CheckStatus.FAIL)
+        self.assertEqual(len(check.failure_reasons), 1)
+        reason = check.failure_reasons[0]
+        self.assertIn("System 'payment-platform'", reason)
+        self.assertIn("does not exist in the Backstage catalog", reason)
+
+    def test_domain_steps_are_not_its_business(self):
+        # A resolved System passes however its domain looks;
+        # system-domain-valid owns the domain chain.
+        for refs in (SYSTEM_NO_DOMAIN, DOMAIN_MISSING, DOMAIN_ERROR):
+            with self.subTest(refs=refs):
+                self.assertEqual(check_system_valid(chain_node(refs)).status, CheckStatus.PASS)
+
+    def test_fails_exactly_where_system_set_or_system_exists_fails(self):
+        separate = (check_system_set, check_system_exists)
+        for label, refs, system in (
+            ("healthy", HEALTHY_CHAIN, "payment-platform"),
+            ("system missing", SYSTEM_MISSING, "payment-platform"),
+            ("system error", SYSTEM_ERROR, "payment-platform"),
+            ("unconfigured", None, "payment-platform"),
+            ("no recorded lookup", {"checked": True}, "payment-platform"),
+            ("no spec.system", {"checked": True}, None),
+            ("no spec.system, unconfigured", None, None),
+        ):
+            with self.subTest(case=label):
+                node = chain_node(refs, system=system)
+                self.assertEqual(
+                    check_system_valid(node).status == CheckStatus.FAIL,
+                    any(fn(node).status == CheckStatus.FAIL for fn in separate),
+                )
 
 
 class TestConstraintParsing(unittest.TestCase):
@@ -707,7 +1351,7 @@ class TestRequiredAnnotationsTyped(unittest.TestCase):
 
 
 # Every check in the policy, paired with the inputs it needs to get past its own
-# opt-in gate and reach the catalog-presence gate. Without those inputs the four
+# opt-in gate and reach the catalog-presence gate. Without those inputs the
 # configurable checks skip on "nothing configured" and the assertions below would
 # pass vacuously.
 ALL_CHECKS = [
@@ -719,6 +1363,9 @@ ALL_CHECKS = [
     ("domain-exists", check_domain_exists, {}),
     ("system-exists", check_system_exists, {}),
     ("system-domain-exists", check_system_domain_exists, {}),
+    ("system-domain-set", check_system_domain_set, {}),
+    ("system-domain-valid", check_system_domain_valid, {}),
+    ("system-valid", check_system_valid, {}),
     (
         "required-annotations",
         check_required_annotations,
@@ -739,6 +1386,22 @@ ALL_CHECKS = [
         check_disallowed_tag_patterns,
         {"disallowed_tag_patterns": "deprecated/*"},
     ),
+    (
+        "required-link-types",
+        check_required_link_types,
+        {"required_link_types": "runbook"},
+    ),
+    (
+        "dependencies-documented",
+        check_dependencies_documented,
+        {"require_dependencies": "true"},
+    ),
+    ("allowed-types", check_allowed_types, {"allowed_types": "service"}),
+    (
+        "allowed-lifecycles",
+        check_allowed_lifecycles,
+        {"allowed_lifecycles": "production"},
+    ),
 ]
 
 # What each check resolves to on a missing catalog file with the mode OFF — the
@@ -749,8 +1412,14 @@ DEFAULT_NO_CATALOG = {
     "owner-set": CheckStatus.FAIL,
     "lifecycle-set": CheckStatus.FAIL,
     "system-set": CheckStatus.FAIL,
+    "system-domain-valid": CheckStatus.FAIL,
+    "system-valid": CheckStatus.FAIL,
     "required-annotations": CheckStatus.FAIL,
     "required-tag-patterns": CheckStatus.FAIL,
+    "required-link-types": CheckStatus.FAIL,
+    "dependencies-documented": CheckStatus.FAIL,
+    "allowed-types": CheckStatus.FAIL,
+    "allowed-lifecycles": CheckStatus.FAIL,
     # Pure deny-checks: nothing present means nothing forbidden.
     "disallowed-annotations": CheckStatus.PASS,
     "disallowed-tag-patterns": CheckStatus.PASS,
@@ -758,11 +1427,12 @@ DEFAULT_NO_CATALOG = {
     "domain-exists": CheckStatus.SKIPPED,
     "system-exists": CheckStatus.SKIPPED,
     "system-domain-exists": CheckStatus.SKIPPED,
+    "system-domain-set": CheckStatus.SKIPPED,
 }
 
 
 class TestSkipWhenNoCatalogInfo(unittest.TestCase):
-    """The `skip_when_no_catalog_info` input, across all twelve checks."""
+    """The `skip_when_no_catalog_info` input, across all checks."""
 
     def test_every_check_skips_when_set(self):
         for name, check_fn, inputs in ALL_CHECKS:
@@ -770,7 +1440,7 @@ class TestSkipWhenNoCatalogInfo(unittest.TestCase):
                 with policy_vars(skip_when_no_catalog_info="true", **inputs):
                     check = check_fn(finished_node({}))
                     self.assertTrue(is_skipped(check))
-                    # Assert on the reason, not just the status: the four
+                    # Assert on the reason, not just the status: the
                     # configurable checks have a skip gate of their own.
                     self.assertIn("skip_when_no_catalog_info", skip_reason(check))
 
@@ -807,12 +1477,16 @@ class TestSkipWhenNoCatalogInfo(unittest.TestCase):
             skip_when_no_catalog_info="true",
             required_annotations="backstage.io/source-location",
             disallowed_annotations="backstage.io/skip-checks",
+            required_link_types="runbook",
+            require_dependencies="true",
+            allowed_types="website",
         ):
             present = finished_node(
                 {
                     "catalog": {
                         "native": {
                             "backstage": {
+                                "path": "catalog-info.yaml",
                                 "valid": True,
                                 "metadata": {
                                     "annotations": {
@@ -825,9 +1499,9 @@ class TestSkipWhenNoCatalogInfo(unittest.TestCase):
                     }
                 }
             )
-            self.assertEqual(
-                check_catalog_info_exists(present).status, CheckStatus.PASS
-            )
+            exists = check_catalog_info_exists(present)
+            self.assertFalse(is_skipped(exists))
+            self.assertEqual(exists.status, CheckStatus.PASS)
             for check_fn in (check_owner_set, check_lifecycle_set, check_system_set):
                 self.assertEqual(check_fn(present).status, CheckStatus.FAIL)
             # Configured checks still enforce: the required annotation is absent
@@ -838,6 +1512,15 @@ class TestSkipWhenNoCatalogInfo(unittest.TestCase):
             self.assertEqual(
                 check_disallowed_annotations(present).status, CheckStatus.FAIL
             )
+            # No links and no dependsOn on this file.
+            self.assertEqual(
+                check_required_link_types(present).status, CheckStatus.FAIL
+            )
+            self.assertEqual(
+                check_dependencies_documented(present).status, CheckStatus.FAIL
+            )
+            # spec.type is "service", outside the allowed list.
+            self.assertEqual(check_allowed_types(present).status, CheckStatus.FAIL)
 
     def test_set_still_pends_while_collectors_are_running(self):
         # Absent data is only "no catalog file" once the collector has finished.
@@ -865,6 +1548,266 @@ class TestSkipWhenNoCatalogInfo(unittest.TestCase):
                 with policy_vars(skip_when_no_catalog_info=raw):
                     check = check_owner_set(finished_node({}))
                     self.assertEqual(is_skipped(check), skips)
+
+
+def fetched(spec=None, annotations=None, refs=None):
+    """An entity the collector fetched from the catalog API: no `path`."""
+    entity = {
+        "apiVersion": "backstage.io/v1alpha1",
+        "kind": "Component",
+        "metadata": {"name": "payment-api", "namespace": "default"},
+        "spec": spec if spec is not None else {},
+    }
+    if annotations is not None:
+        entity["metadata"]["annotations"] = annotations
+    if refs is not None:
+        entity["refs"] = refs
+    return finished_node({"catalog": {"native": {"backstage": entity}}})
+
+
+def failures(check):
+    return [r.failure_message for r in check._results if r.result == CheckStatus.FAIL]
+
+
+VIEW_URL = "https://git.example.com/catalog/payment-api.yaml"
+LOCATED = {"backstage.io/view-url": VIEW_URL}
+
+
+class TestFetchedFromCatalog(unittest.TestCase):
+    """Data from the collector's catalog_api_fallback (no `path`)."""
+
+    def test_file_checks_skip_in_skip_mode(self):
+        with policy_vars(skip_when_no_catalog_info="true"):
+            for check_fn in (check_catalog_info_exists, check_catalog_info_valid):
+                check = check_fn(fetched(spec={"owner": "team-a"}))
+                self.assertIn("skip_when_no_catalog_info", skip_reason(check) or "")
+
+    def test_file_checks_fail_by_default(self):
+        for check_fn in (check_catalog_info_exists, check_catalog_info_valid):
+            check = check_fn(fetched(spec={"owner": "team-a"}))
+            self.assertEqual(check.status, CheckStatus.FAIL)
+            self.assertIn("No catalog-info.yaml found", failures(check)[0])
+            # The way out that doesn't need a file in this repo.
+            self.assertIn('`require_catalog_file` input to "false"', failures(check)[0])
+
+    def test_require_catalog_file_off_accepts_the_entity_in_either_mode(self):
+        for mode in ("true", "false"):
+            with self.subTest(skip_when_no_catalog_info=mode), policy_vars(
+                skip_when_no_catalog_info=mode, require_catalog_file="false"
+            ):
+                for check_fn in (check_catalog_info_exists, check_catalog_info_valid):
+                    check = check_fn(fetched(spec={"owner": "team-a"}))
+                    self.assertFalse(is_skipped(check))
+                    self.assertEqual(check.status, CheckStatus.PASS)
+
+    def test_require_catalog_file_off_leaves_a_missing_component_alone(self):
+        with policy_vars(require_catalog_file="false"):
+            for check_fn in (check_catalog_info_exists, check_catalog_info_valid):
+                self.assertEqual(check_fn(finished_node({})).status, CheckStatus.FAIL)
+        with policy_vars(require_catalog_file="false", skip_when_no_catalog_info="true"):
+            for check_fn in (check_catalog_info_exists, check_catalog_info_valid):
+                self.assertTrue(is_skipped(check_fn(finished_node({}))))
+
+    def test_require_catalog_file_off_still_lints_a_file(self):
+        data = {"catalog": {"native": {"backstage": {
+            "path": "catalog-info.yaml", "valid": False,
+            "errors": [{"line": 3, "message": "bad tag", "severity": "error"}],
+            "metadata": {"name": "x"}, "spec": {}}}}}
+        with policy_vars(require_catalog_file="false"):
+            check = check_catalog_info_valid(finished_node(data))
+        self.assertEqual(failures(check), ["catalog-info.yaml (line 3): bad tag"])
+
+    def test_content_checks_evaluate_the_entity_in_either_mode(self):
+        for mode in ("true", "false"):
+            with self.subTest(skip_when_no_catalog_info=mode), policy_vars(
+                skip_when_no_catalog_info=mode
+            ):
+                good = fetched(spec={"owner": "team-a", "lifecycle": "production"})
+                for check_fn in (check_owner_set, check_lifecycle_set):
+                    check = check_fn(good)
+                    self.assertFalse(is_skipped(check))
+                    self.assertEqual(check.status, CheckStatus.PASS)
+                self.assertEqual(check_system_set(good).status, CheckStatus.FAIL)
+
+    def test_failure_names_the_file_the_entity_is_defined_in(self):
+        check = check_owner_set(fetched(annotations=LOCATED))
+        self.assertEqual(
+            failures(check),
+            [
+                f"spec.owner is not set in the Backstage entity (defined in {VIEW_URL}). "
+                "Add an owner reference (e.g. `team-payments`, `group:infra`, `user:alice`)."
+            ],
+        )
+
+    def test_managed_by_location_is_used_without_its_type_prefix(self):
+        check = check_owner_set(
+            fetched(annotations={"backstage.io/managed-by-location": "url:" + VIEW_URL})
+        )
+        self.assertIn(f"(defined in {VIEW_URL})", failures(check)[0])
+
+    def test_no_location_annotation_still_says_backstage_entity(self):
+        message = failures(check_owner_set(fetched()))[0]
+        self.assertTrue(message.startswith("spec.owner is not set in the Backstage entity. "))
+
+    def test_a_sentence_that_opened_with_the_file_is_capitalized(self):
+        with policy_vars(disallowed_annotations="backstage.io/skip-checks"):
+            check = check_disallowed_annotations(
+                fetched(annotations={**LOCATED, "backstage.io/skip-checks": "true"})
+            )
+        self.assertTrue(
+            failures(check)[0].startswith(
+                f"The Backstage entity (defined in {VIEW_URL}) declares disallowed annotation(s): "
+            )
+        )
+
+    def test_not_at_fault_names_the_entity(self):
+        refs = {
+            "checked": True,
+            "system": {"name": "pay", "exists": True, "has_domain": True},
+            "system_domain": {"name": "gone", "exists": False, "via_system": "pay"},
+        }
+        node = fetched(spec={"system": "pay"}, annotations=LOCATED, refs=refs)
+        for check_fn in (check_system_domain_exists, check_system_domain_set):
+            with self.subTest(check=check_fn.__module__):
+                self.assertIn(
+                    f"This component's Backstage entity (defined in {VIEW_URL}) is not at fault",
+                    failures(check_fn(node))[0],
+                )
+
+    def test_file_messages_are_unchanged(self):
+        data = {"catalog": {"native": {"backstage": {
+            "path": "catalog-info.yaml", "valid": True,
+            "metadata": {"name": "x", "annotations": LOCATED}, "spec": {}}}}}
+        message = failures(check_owner_set(finished_node(data)))[0]
+        self.assertTrue(message.startswith("spec.owner is not set in catalog-info.yaml. "))
+
+
+
+def fetched_for_location(spec=None, annotations=None, entity_source="catalog-api"):
+    """A catalog file holding only a Location, with the component's entity
+    fetched from the catalog API in its place: `path` and `entity_source`."""
+    data = {
+        "valid": True,
+        "errors": [],
+        "path": "catalog-info.yaml",
+        "apiVersion": "backstage.io/v1alpha1",
+        "kind": "Component",
+        "metadata": {"name": "shop-root", "namespace": "default"},
+        "spec": spec if spec is not None else {},
+        "entities": [{
+            "valid": True, "errors": [], "apiVersion": "backstage.io/v1alpha1",
+            "kind": "Location", "metadata": {"name": "shop-services"},
+            "spec": {"targets": ["./services/cart/catalog-info.yaml"]},
+        }],
+    }
+    if entity_source is not None:
+        data["entity_source"] = entity_source
+    if annotations is not None:
+        data["metadata"]["annotations"] = annotations
+    return finished_node({"catalog": {"native": {"backstage": data}}})
+
+
+class TestFetchedForALocation(unittest.TestCase):
+    """catalog_api_fallback in place of a Location-only catalog file."""
+
+    def test_file_checks_judge_the_file_in_every_mode(self):
+        for skip_mode in ("true", "false"):
+            for require in ("true", "false"):
+                with self.subTest(skip=skip_mode, require=require), policy_vars(
+                    skip_when_no_catalog_info=skip_mode, require_catalog_file=require
+                ):
+                    for check_fn in (check_catalog_info_exists, check_catalog_info_valid):
+                        check = check_fn(fetched_for_location(spec={"owner": "team-a"}))
+                        self.assertFalse(is_skipped(check))
+                        self.assertEqual(check.status, CheckStatus.PASS)
+
+    def test_content_checks_judge_the_entity(self):
+        good = fetched_for_location(
+            spec={"owner": "team-a", "lifecycle": "production", "system": "shop"}
+        )
+        for check_fn in (check_owner_set, check_lifecycle_set, check_system_set):
+            self.assertEqual(check_fn(good).status, CheckStatus.PASS)
+
+    def test_failure_names_the_file_the_entity_is_defined_in(self):
+        check = check_owner_set(fetched_for_location(annotations=LOCATED))
+        self.assertEqual(
+            failures(check),
+            [
+                f"spec.owner is not set in the Backstage entity (defined in {VIEW_URL}). "
+                "Add an owner reference (e.g. `team-payments`, `group:infra`, `user:alice`)."
+            ],
+        )
+
+    def test_without_the_marker_the_entity_reads_as_the_file(self):
+        message = failures(
+            check_owner_set(fetched_for_location(annotations=LOCATED, entity_source=None))
+        )[0]
+        self.assertTrue(message.startswith("spec.owner is not set in catalog-info.yaml. "))
+
+
+
+def location_lookup_failed(entity_ref=None, spec=None):
+    """A Location-only catalog file whose entity lookup couldn't finish: the
+    Location stays, and `refs.entity_ref` records why."""
+    refs = {"checked": True, "entity": {"kind": "Location", "name": "shop-services", "exists": True}}
+    if entity_ref is not None:
+        refs["entity_ref"] = entity_ref
+    data = {
+        "valid": True, "errors": [], "path": "catalog-info.yaml",
+        "apiVersion": "backstage.io/v1alpha1", "kind": "Location",
+        "metadata": {"name": "shop-services"},
+        "spec": spec if spec is not None else {"targets": ["./services/cart/catalog-info.yaml"]},
+        "entities": [{"valid": True, "errors": [], "kind": "Location", "metadata": {"name": "shop-services"}}],
+        "refs": refs,
+    }
+    return finished_node({"catalog": {"native": {"backstage": data}}})
+
+
+LOOKUP_ERROR = {"name": "component:default/shop-root", "error": "HTTP 503"}
+LOOKUP_REASON = (
+    "Couldn't look up component:default/shop-root in Backstage (HTTP 503), "
+    "so the Location in catalog-info.yaml was judged instead."
+)
+OWNER_FAIL = (
+    "spec.owner is not set in catalog-info.yaml. Add an owner reference "
+    "(e.g. `team-payments`, `group:infra`, `user:alice`)."
+)
+
+
+class TestSkipWhenLookupFails(unittest.TestCase):
+    """A Location-only file whose entity the collector couldn't fetch."""
+
+    def test_default_fails_and_names_the_error(self):
+        check = check_owner_set(location_lookup_failed(LOOKUP_ERROR))
+        self.assertEqual(failures(check), [f"{OWNER_FAIL} {LOOKUP_REASON}"])
+
+    def test_opt_in_skips_the_entity_checks(self):
+        node = location_lookup_failed(LOOKUP_ERROR)
+        with policy_vars(skip_when_lookup_fails="true", allowed_types="service"):
+            for check_fn in (check_owner_set, check_lifecycle_set, check_system_set, check_allowed_types):
+                check = check_fn(node)
+                self.assertTrue(is_skipped(check), check_fn)
+                self.assertEqual(
+                    skip_reason(check), f"{LOOKUP_REASON} (skip_when_lookup_fails is set)"
+                )
+
+    def test_opt_in_leaves_the_file_checks_alone(self):
+        with policy_vars(skip_when_lookup_fails="true"):
+            for check_fn in (check_catalog_info_exists, check_catalog_info_valid):
+                check = check_fn(location_lookup_failed(LOOKUP_ERROR))
+                self.assertFalse(is_skipped(check))
+                self.assertEqual(check.status, CheckStatus.PASS)
+
+    def test_no_recorded_error_means_no_change(self):
+        for entity_ref in (None, {"name": "component:default/shop-root", "exists": False}, {"name": "x", "error": ""}):
+            with self.subTest(entity_ref=entity_ref), policy_vars(skip_when_lookup_fails="true"):
+                check = check_owner_set(location_lookup_failed(entity_ref))
+                self.assertFalse(is_skipped(check))
+                self.assertEqual(failures(check), [OWNER_FAIL])
+
+    def test_a_passing_check_still_passes_by_default(self):
+        check = check_owner_set(location_lookup_failed(LOOKUP_ERROR, spec={"owner": "team-a"}))
+        self.assertEqual(check.status, CheckStatus.PASS)
 
 
 if __name__ == "__main__":

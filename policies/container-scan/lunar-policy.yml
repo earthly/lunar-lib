@@ -21,7 +21,10 @@ landing_page:
     - slug: "snyk"
       type: "collector"
       reason: "Provides container scan results via Snyk Container"
-  related: []
+  related:
+    - slug: "vulnerability-exemptions"
+      type: "collector"
+      reason: "Provides approved exemptions, read at run time"
 
 policies:
   - name: executed
@@ -32,6 +35,7 @@ policies:
     keywords: ["container", "security", "scanning", "compliance", "docker", "image"]
 
   - name: max-severity
+    reuse: false
     description: |
       Ensures no findings at or above the configured severity threshold.
       Configure min_severity to set the threshold (critical, high, medium, low).
@@ -44,6 +48,13 @@ policies:
     mainPython: max_total.py
     keywords: ["container", "threshold", "vulnerabilities", "docker"]
 
+  - name: unfixable-reviewed
+    reuse: false
+    description: |
+      Fails on each finding at or above min_severity that has no fix available and no approved exemption.
+    mainPython: unfixable_reviewed.py
+    keywords: ["container", "unfixable", "no fix", "exemption", "risk acceptance", "vulnerabilities", "docker"]
+
 inputs:
   min_severity:
     description: "Minimum severity to fail on (critical, high, medium, low)"
@@ -51,5 +62,35 @@ inputs:
   ignore_unfixable:
     description: "Only fail max-severity on findings that have a fix available. Unfixable findings are still reported in the component JSON."
     default: "false"
+  exempt_findings:
+    description: |
+      Vulnerabilities `max-severity` ignores because the risk was reviewed and
+      accepted. Entries are `<id> <package>@<version>`, optionally followed by
+      image globs, separated by newlines or commas:
+
+      ```yaml
+      with:
+        exempt_findings: |
+          # bundled inside a vendor tool that hasn't shipped urllib3 2.8.0
+          CVE-2026-97687 urllib3@2.7.0 registry.example.com/tools:*
+      ```
+
+      Id, package and version must match the finding exactly (the id ignores
+      case), so an entry stops matching once the package is upgraded. With
+      globs, only findings in a matching image are exempt, and a finding with no
+      recorded image never is. `#` comments are ignored.
+
+      Exempt findings stay in the component JSON. The check still fails on the
+      rest, and resolves to `skip`, naming the entries that matched, only when
+      every finding that would have failed was exempt. An entry that cannot be
+      parsed fails the check without exempting anything. `max-total` ignores
+      this input.
+
+      The id also matches through a finding's `aliases` when every alias has
+      an entry. Approved records in
+      `.compliance.vulnerability_exemptions.records[]` (written by the
+      `vulnerability-exemptions` collector) also exempt findings, read at run
+      time, alongside this input.
+    default: ""
   max_total_threshold:
     description: "Maximum total findings allowed (must be configured)"

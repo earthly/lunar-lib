@@ -19,6 +19,7 @@ These policies enforce specific branch protection requirements. Use `include` to
 | `branch-protection-enabled` | Branch protection must be enabled |
 | `require-pull-request` | Pull requests must be required before merging |
 | `minimum-approvals` | Pull requests must have minimum number of approvals (configurable via `min_approvals` input) |
+| `require-non-author-approval` | Merging into the default branch must need an approval from someone other than the author. Errors when Lunar's GitLab token can't read the approval rules (opt-in via the `require_non_author_approval` input; default branch only; see [Non-author approval](#non-author-approval)) |
 | `require-codeowner-review` | Code owner review must be required |
 | `dismiss-stale-reviews` | Stale reviews must be dismissed on new commits |
 | `require-status-checks` | Status checks must be required to pass |
@@ -27,6 +28,49 @@ These policies enforce specific branch protection requirements. Use `include` to
 | `disallow-branch-deletion` | Branch deletions must be disallowed |
 | `require-linear-history` | Linear history must be required |
 | `require-signed-commits` | Signed commits must be required |
+| `disallow-bypass-actors` | Nobody can bypass protection: no ruleset bypass actors, admins enforced and no bypass allowances under classic protection (configurable via `allowed_bypass_actors`) |
+
+### Non-author approval
+
+`require-non-author-approval` is the GitLab counterpart of a GitHub branch protection rule that requires one approval. It's off until `require_non_author_approval` is `"true"`, on GitHub and GitLab alike. GitLab lets authors edit approval rules on their own merge requests by default, so turning it on everywhere at once would fail most GitLab projects.
+
+On GitHub it passes when the default branch requires at least one approval. GitHub never lets an author approve their own pull request, so the github collector's existing data is enough, and GitHub users who don't turn the check on see no change. People who can bypass protection stay `disallow-bypass-actors`' job. `committers_count_as_authors` is GitLab-only because the github collector reads no matching GitHub setting.
+
+On GitLab it reads the project's approval rules and settings, set on the project or inherited from its top-level group or the instance. They pass when:
+
+- an approval rule applies to the default branch and actually requires an approval. A rule GitLab can approve automatically doesn't count: one with too few eligible approvers once the author is left out, or, while **Prevent approvals by users who add commits** is on, any rule except All eligible users, because commits can name its approvers;
+- **Prevent approval by merge request creator** is on (the default);
+- **Prevent editing approval rules in merge requests** is on, because while it's off an author can remove the rules from their own merge request;
+- with `committers_count_as_authors: "true"`, **Prevent approvals by users who add commits** is on too, so only All eligible users rules count. The gitlab collector records that setting on every read, so the input only changes what the check requires.
+
+This release doesn't check central policies. GitLab Ultimate's merge request approval policies, usually set once for a whole group, aren't read, so a project that relies only on one fails until a later release reads them; turning on the settings above passes it now. Reading policies takes a GraphQL read and a token with at least the Developer role, or an instance Auditor, so it ships separately.
+
+| Collected data | Result |
+|---|---|
+| `require_non_author_approval` isn't `"true"` | Skip, before any data is read |
+| Default branch not protected | Fail: the default branch isn't protected |
+| GitHub, at least one required approval | Pass |
+| GitHub, no required approval | Fail: no approval is required |
+| GitLab, the rules and settings pass | Pass |
+| GitLab, the rules and settings fall short | Fail, naming each setting that falls short and noting that central policies aren't checked |
+| GitLab, the token was denied the approval rules or settings (`403`) | Error: reading them needs a Maintainer's token |
+| GitLab Free or CE, confirmed | Fail: required approvals unsupported |
+| Collection finished without enough evidence, including a `404` that Free or CE doesn't explain | Fail: could not verify |
+
+While collection is running, the check is pending. A bad or expired token, or an unreachable GitLab, fails the gitlab collector's run, which Lunar shows as a collector error. The check then keeps reading the last evidence, or reports "could not verify" if there is none. The check reads settings, not merged merge requests, so it can't show that an approval happened.
+
+`minimum-approvals` is unchanged.
+
+### Change Evidence Policies
+
+These read what happened on each change rather than the settings: the commits of a pull request, and the commits a release ships.
+
+| Policy | Description |
+|--------|-------------|
+| `pr-commits-signed` | Every commit in a pull request must carry a signature GitHub verified (PRs only) |
+| `release-commits-merged-via-pr` | Every commit since the previous release tag must have reached the default branch through merged pull requests (default branch only; needs the github collector's opt-in `release-range`) |
+
+A commit reached the default branch through merged pull requests when its own pull request merged into it, or merged into a branch that a later pull request carried on into it. Gitflow needs the second route, because GitHub links a feature commit to its pull request into `develop` and not to the release pull request from `develop` into the default branch. A branch that was merged by pull request and then pushed straight to the default branch fails. In a range GitHub couldn't list in full, a commit that can't be traced is unknown, so the check skips rather than fails.
 
 ### Repository Settings Policies
 
@@ -35,6 +79,9 @@ These policies enforce specific branch protection requirements. Use `include` to
 | `require-private` | Repository visibility must be private |
 | `require-default-branch` | Default branch must match required name (configurable via `required_default_branch` input, defaults to "main") |
 | `allowed-merge-strategies` | Merge strategies must match allowed list (configurable via `allowed_merge_strategies` input) |
+| `require-job-token-allowlist` | GitLab only: only projects and groups on the project's CI/CD job token allowlist can access it with a job token. Skips when GitLab didn't say (opt-in via the `require_job_token_allowlist` input; default branch only; needs the gitlab collector's `job-token-allowlist`) |
+
+`require-job-token-allowlist` is off until `require_job_token_allowlist` is `"true"`, so importing the whole policy, at any enforcement level, doesn't start failing GitLab projects after an upgrade. Until then it skips on every component.
 
 ## Required Data
 
@@ -45,6 +92,8 @@ This policy reads from the following Component JSON paths:
 | `.vcs.branch_protection.enabled` | boolean | Whether branch protection is enabled |
 | `.vcs.branch_protection.require_pr` | boolean | Whether pull requests are required |
 | `.vcs.branch_protection.required_approvals` | integer | Number of required approvals |
+| `.vcs.branch_protection.source` | string | `gitlab`, or how GitHub protection was found (`classic`, `ruleset`, `none`) |
+| `.vcs.branch_protection.approval_settings` | object | GitLab's merge request approval settings: `status`, and `allow_author_approval`, `allow_committer_approval`, `allow_rule_overrides` when `status` is `ok` |
 | `.vcs.branch_protection.require_codeowner_review` | boolean | Whether code owner review is required |
 | `.vcs.branch_protection.dismiss_stale_reviews` | boolean | Whether stale reviews are dismissed |
 | `.vcs.branch_protection.require_status_checks` | boolean | Whether status checks are required |
@@ -58,6 +107,13 @@ This policy reads from the following Component JSON paths:
 | `.vcs.merge_strategies.allow_merge_commit` | boolean | Whether merge commits are allowed |
 | `.vcs.merge_strategies.allow_squash_merge` | boolean | Whether squash merges are allowed |
 | `.vcs.merge_strategies.allow_rebase_merge` | boolean | Whether rebase merges are allowed |
+| `.vcs.branch_protection.rulesets[]` | array | Rulesets on the default branch; `bypass_actors[]` when the token can see them |
+| `.vcs.branch_protection.enforce_admins` | boolean | Classic protection applies to administrators |
+| `.vcs.branch_protection.bypass_pull_request_allowances` | object | Classic `users`, `teams`, `apps` allowed to skip the pull-request requirement |
+| `.vcs.pr.commits[]` | array | The PR's commits with `signature.verified` and `signature.reason` |
+| `.vcs.release_range` | object | Commits since the previous release tag, each with its merged `pull_request` when there is one |
+| `.vcs.provider` | string | `github` or `gitlab`, read only to name the collector in a rerun hint |
+| `.vcs.job_token_allowlist` | object | GitLab's CI/CD job token allowlist: `status`, and `enabled` when `status` is `ok` |
 
 **Note:** This policy requires a VCS collector (such as `github` or `gitlab`) that populates the `.vcs` data.
 
@@ -67,14 +123,36 @@ Add to your `lunar-config.yml`:
 
 ```yaml
 policies:
-  # Run all policies (default - enforces all branch protection and repository settings)
+  # Every check: branch protection and repository settings
   - uses: github://earthly/lunar-lib/policies/vcs@v1.0.0
     on: "domain:your-domain"  # Or use tags like production, critical
     enforcement: report-pr    # Options: draft, score, report-pr, block-pr, block-release, block-pr-and-release
+    include:
+      - branch-protection-enabled
+      - require-pull-request
+      - minimum-approvals
+      - require-non-author-approval
+      - require-codeowner-review
+      - dismiss-stale-reviews
+      - require-status-checks
+      - require-branches-up-to-date
+      - disallow-force-push
+      - disallow-branch-deletion
+      - require-linear-history
+      - require-signed-commits
+      - disallow-bypass-actors
+      - pr-commits-signed
+      - release-commits-merged-via-pr
+      - require-private
+      - require-default-branch
+      - allowed-merge-strategies
+      - require-job-token-allowlist
     with:
       min_approvals: 2
       allowed_merge_strategies: "squash"
       # required_default_branch: "main"
+      require_non_author_approval: "true"  # opt-in
+      require_job_token_allowlist: "true"  # opt-in, GitLab only
 
   # Use include to run only specific policies
   - uses: github://earthly/lunar-lib/policies/vcs@v1.0.0
@@ -90,6 +168,33 @@ policies:
     with:
       min_approvals: 2
 
+  # Gate releases (`lunar policy ok-release`) on every commit arriving by merged PR.
+  # Needs release_tag_pattern set on the github collector.
+  - uses: github://earthly/lunar-lib/policies/vcs@v1.0.0
+    include:
+      - release-commits-merged-via-pr
+    on: "domain:your-domain"
+    enforcement: block-release
+
+  # Measure non-author approval on critical projects without blocking anything
+  - uses: github://earthly/lunar-lib/policies/vcs@v1.0.0
+    include:
+      - require-non-author-approval
+    on: [tier-0]
+    enforcement: score
+    with:
+      require_non_author_approval: "true"
+      # committers_count_as_authors: "true"
+
+  # GitLab: measure CI/CD job token allowlist use on the dashboard without blocking anything
+  - uses: github://earthly/lunar-lib/policies/vcs@v1.0.0
+    include:
+      - require-job-token-allowlist
+    on: "domain:your-domain"
+    enforcement: score
+    with:
+      require_job_token_allowlist: "true"
+
   # Run only repository settings policies
   - uses: github://earthly/lunar-lib/policies/vcs@v1.0.0
     include:
@@ -101,6 +206,14 @@ policies:
     with:
       allowed_merge_strategies: "squash,rebase"
 ```
+
+### Re-checking with `/lunar rerun`
+
+A repository admin fixes the branch-protection and repository-settings checks in the repository's settings, not in code. On a pull request, their failure messages end with the comment that re-checks it once that's done:
+
+> Branch protection does not require pull requests before merging. Once a repository admin changes it, comment `/lunar rerun github.branch-protection`.
+
+`rerun_collectors` names the collectors to rerun, as your configuration imports them. The default, `auto`, picks `<provider>.branch-protection` or `<provider>.repository` from `.vcs.provider`, so GitLab repositories get `gitlab.*`. Set it for a renamed import (`rerun_collectors: "github-ghes"`), or to `""` until your Hub accepts the comment: Lunar accepts it from 4.15.0 when comment reruns are enabled, which they are by default from 5.2.0.
 
 ## Examples
 
@@ -236,7 +349,15 @@ When branch protection policies fail, configure branch protection rules in your 
    - **Require linear history** - Enable if required by policy
    - **Require signed commits** - Enable if required by policy
 4. Save the branch protection rule
-5. Re-run the Lunar collector and policy to verify compliance
+5. On an open pull request, comment the `/lunar rerun` command from the failure message to re-check it
+
+**`require-non-author-approval`**: on GitHub, require at least one approval in the branch protection rule or ruleset. On GitLab, in Settings → Merge requests → Merge request approvals, add an approval rule for the default branch (for example **All eligible users**, one approval), then under **Approval settings** select **Prevent approval by merge request creator** and **Prevent editing approval rules in merge requests**, plus **Prevent approvals by users who add commits** when `committers_count_as_authors` is on. Set on the top-level group, or for the instance, they lock every project below. Central GitLab approval policies aren't checked in this release, so turn the settings on even where a policy already enforces them. A skip means the check isn't turned on. An error means Lunar's GitLab token can't read the project's approval rules; the gitlab collector README says which role it needs. "Could not verify" means Lunar has no usable evidence: look at the gitlab collector's runs.
+
+### Bypass and Change Evidence Policies
+
+- **`disallow-bypass-actors`**: remove the listed bypass actors from each ruleset (Settings → Rules → Rulesets), or under classic protection turn on "Do not allow bypassing the above settings" and clear "Allow specified actors to bypass required pull requests". An actor you accept goes in `allowed_bypass_actors`. A skip means the token can't see a ruleset's bypass list; GitHub shows it only to callers with write access to the ruleset.
+- **`pr-commits-signed`**: sign commits with a GPG, SSH or S/MIME key registered to your GitHub account, then re-sign the listed commits (e.g. `git rebase --exec 'git commit --amend --no-edit -S' <base>`) and force-push the branch.
+- **`release-commits-merged-via-pr`**: the listed commits reached the default branch without a pull request into it. Either they were pushed there directly, or they were merged into another branch that was then pushed straight to the default branch. Land them through a pull request (revert and re-land), or record an exception with a Lunar release bypass. Require pull requests on the default branch so it can't recur.
 
 ### Repository Settings Policies
 
@@ -257,3 +378,5 @@ When repository settings policies fail, update repository settings:
      - Example: If policy specifies `"squash,rebase"`, enable those two and disable merge commits
 3. Save the changes
 4. Re-run the Lunar collector and policy to verify compliance
+
+**`require-job-token-allowlist`** (GitLab): in Settings → CI/CD → Job token permissions, add the groups and projects whose pipelines use this project (artifacts, packages, registry, API) to the CI/CD job token allowlist, then select **Only this project and any groups and projects in the allowlist**. Projects that aren't listed lose job token access; the authentication log on the same page (GitLab 17.6+) shows which projects have used one. A skip means the check isn't turned on (`require_job_token_allowlist`) or the collector couldn't read the setting; the gitlab collector README says which token it needs.

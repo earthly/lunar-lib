@@ -1,1 +1,1 @@
-lunar-policy==0.2.3
+lunar-policy==0.2.4

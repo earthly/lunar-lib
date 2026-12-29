@@ -35,6 +35,8 @@ def validate_svg(path):
 
     # Validate XML structure
     try:
+        # Expat caps entity expansion, and ElementTree doesn't load external entities.
+        # nosemgrep: python.lang.security.use-defused-xml-parse.use-defused-xml-parse
         ET.parse(path)
     except ET.ParseError as e:
         errors.append(f"  Invalid XML: {e}")

@@ -64,7 +64,7 @@ fi
 #     image build. VALIDATE_AGE is off so a slightly-older image's DB isn't
 #     rejected.
 #   - true: download the current DB at scan time so the scan sees CVEs published
-#     since the image was built. Grype's DB decompresses to ~1.7GB, so the
+#     since the image was built. Grype's DB decompresses to ~2.3GB, so the
 #     auto/rescan collectors declare `size: large` to give the container the
 #     memory + ephemeral storage the runtime DB needs. Without that headroom the
 #     download OOM-kills the collector (exit 137), so this requires a Hub that
@@ -151,6 +151,19 @@ fi
 # fixable = (fix.state == "fixed"); fix_version = first fixed version.
 jq -c --argjson source "$SOURCE_JSON" --argjson extra "$HISTORY_JSON" '
   def sev: (.vulnerability.severity // "Unknown") | ascii_downcase;
+  # Other ids for the same advisory (grype keys a GitHub advisory by GHSA, with the CVE
+  # here), so an exemption written against either id matches. Absent when none.
+  def aliases: ([.relatedVulnerabilities[]?.id | strings] - [.vulnerability.id] | unique)
+    | if length > 0 then {aliases: .} else {} end;
+  # Fix-availability dates as grype reports them, unparsed. Absent when none.
+  def fix_dates: [.vulnerability.fix.available[]? | {version, date, kind} | with_entries(select(.value != null))]
+    | if length > 0 then {fix_dates: .} else {} end;
+  # Related ids too: a GHSA-keyed match carries the NVD score of its CVE there. Distro records repeat
+  # the NVD score, so exact duplicates are dropped. Absent when none.
+  def cvss_of($id): .cvss[]? | {id: $id, source, type, version, score: .metrics.baseScore} | del((.source, .type) | nulls);
+  def cvss: [(.vulnerability | cvss_of(.id)), (.relatedVulnerabilities[]? | cvss_of(.id))]
+    | reduce .[] as $e ([]; if index([$e]) == null then . + [$e] else . end)
+    | if length > 0 then {cvss: .} else {} end;
   {
     source: $source,
     vulnerabilities: {
@@ -169,7 +182,7 @@ jq -c --argjson source "$SOURCE_JSON" --argjson extra "$HISTORY_JSON" '
       title:       (.vulnerability.description // null),
       fix_version: ((.vulnerability.fix.versions // [])[0] // null),
       fixable:     (.vulnerability.fix.state == "fixed")
-    }],
+    } + aliases + fix_dates + cvss],
     summary: {
       has_critical: ([.matches[] | select(sev == "critical")] | length > 0),
       has_high:     ([.matches[] | select(sev == "high")]     | length > 0),

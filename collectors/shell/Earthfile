@@ -1,5 +1,15 @@
 VERSION 0.8
 
+test:
+    FROM python:3.12-alpine
+    # shellcheck.sh is bash and shells out to jq and python3. The tests stub
+    # `lunar` and `shellcheck` on PATH and drive the real script as a subprocess.
+    RUN apk add --no-cache bash jq
+    WORKDIR /workspace
+    COPY helpers.sh shellcheck.sh .
+    COPY --dir test .
+    RUN cd test && python -m unittest discover -v
+
 image:
     FROM --pass-args ../../+base-image
 

@@ -1,0 +1,18 @@
+# Test-only rules: the language rules from rules.yaml plus a generic rule with no
+# paths.include, which reaches every file the way p/default's text rules do.
+rules:
+  - id: test.python.subprocess-shell-true
+    languages: [python]
+    severity: ERROR
+    message: subprocess call with shell=True
+    pattern: subprocess.call(..., shell=True)
+  - id: test.typescript.eval
+    languages: [typescript]
+    severity: WARNING
+    message: eval of a dynamic value
+    pattern: eval($X)
+  - id: test.generic.todo-marker
+    languages: [generic]
+    severity: INFO
+    message: a TODO marker
+    pattern: TODO

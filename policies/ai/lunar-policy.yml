@@ -9,8 +9,10 @@ default_image: earthly/lunar-lib:base-main
 landing_page:
   display_name: "AI Guardrails"
   long_description: |
-    Enforce cross-tool AI standards: code review bots, instruction files,
-    naming conventions, plans directories, and authorship annotations.
+    Enforce cross-tool AI standards: code review bots, instruction files and
+    the agent docs they link to (size, broken links, hidden Unicode, HTML
+    comments, @imports), naming conventions, plans directories, and
+    authorship annotations.
   category: "devex-build-and-ci"
   icon: "assets/ai.svg"
   status: "experimental"
@@ -41,7 +43,8 @@ policies:
       Verifies that an agent instruction file exists at the repository root. Checks
       ai.instructions.all[] which is populated by the ai collector (AGENTS.md) and
       tool-specific collectors via array append (CLAUDE.md, CODEX.md, GEMINI.md).
-      Passes if any entry exists.
+      Passes if any entry exists other than a CLAUDE.local.md, which is personal by
+      convention.
     mainPython: instruction_file_exists.py
     keywords: ["agents.md", "claude.md", "ai instructions", "agent context"]
 
@@ -55,11 +58,92 @@ policies:
   - name: instruction-file-length
     description: |
       Caps the size of every agent instruction file in ai.instructions.all[] — AGENTS.md plus
-      the CLAUDE.md / CODEX.md / GEMINI.md entries the tool collectors append — on both lines
+      the CLAUDE.md / CLAUDE.local.md / CODEX.md / GEMINI.md entries the tool collectors append — on both lines
       and bytes, and names the files that bust the cap. Also holds the root file to a minimum
-      length, and the combined AGENTS.md bytes to a repo-wide budget.
+      length, and, when max_total_bytes isn't 0, the combined AGENTS.md bytes to a repo-wide
+      budget.
     mainPython: instruction_file_length.py
     keywords: ["agents.md length", "context window", "token budget"]
+
+  - name: instruction-chain-length
+    description: |
+      Caps what a coding agent loads from instruction files in one session, for each
+      directory in the component: the instruction files from the component root down to
+      that directory, with @imports where the tool reads them. Models Codex, Claude Code,
+      and Claude Code with instructionFiles claude-md-and-agents-md, and names the largest
+      load over max_chain_bytes with its tool, directory and files. Not modelled:
+      AGENTS.override.md, @imports in a standalone CLAUDE.md, .claude/rules/, other tools,
+      and files above the component (see the README). Skips when
+      max_chain_bytes is 0.
+    mainPython: instruction_chain_length.py
+    keywords: ["agents.md length", "context window", "token budget", "imports"]
+
+  - name: agent-docs-length
+    description: |
+      Caps the size of each Markdown file in the agent docs directories (default .agents/docs),
+      where AGENTS.md links out to detail it doesn't load up front: bytes with max_doc_bytes,
+      and lines with max_doc_lines when set. Names the files over the cap; a symlinked doc is
+      measured once, at its target. Skips when the component has no agent docs, or when both
+      caps are 0.
+    mainPython: agent_docs_length.py
+    keywords: ["agent docs", "progressive disclosure", "context window", "agents.md"]
+
+  - name: agent-docs-linked
+    description: |
+      Fails any Markdown file (.md, any case) in the agent docs directories (default
+      .agents/docs) that no chain of links reaches from an AGENTS.md: a link or @import in
+      any AGENTS.md (or a file symlinked to or from one), or in an agent doc that is itself
+      reached. An AGENTS.md in a docs directory is reached itself. A link to a directory
+      reaches no doc in it, not even a README.md. Agents find docs
+      by following those links, so an unlinked doc is never read. Compares the files links
+      finally resolve to, so ./ and ../, anchors, symlinked docs and a symlinked docs
+      directory all count. Names each unreachable doc. Skips when the component has no
+      agent docs or no AGENTS.md (instruction-file-exists and canonical-naming cover that),
+      and asks to upgrade the ai collector when its data has no resolved link
+      targets.
+    mainPython: agent_docs_linked.py
+    keywords: ["agent docs", "progressive disclosure", "orphaned docs", "agents.md", "links"]
+
+  - name: references-resolve
+    description: |
+      Verifies that every local link and @import in AGENTS.md files (and files symlinked to or
+      from them) and agent docs points at a file that exists. Agents follow these paths, and a
+      broken one sends them looking for instructions that aren't there. Targets outside the
+      repository are not checked. Skips when there are no such files it could read.
+    mainPython: references_resolve.py
+    keywords: ["broken links", "agents.md", "agent docs", "imports"]
+
+  - name: no-hidden-unicode
+    description: |
+      Fails when an AGENTS.md file (or a file symlinked to or from one) or an agent doc contains
+      invisible Unicode: tag characters, bidi controls, zero-width characters, stray variation
+      selectors, fillers and other invisible format characters. Agents read them but reviewers
+      can't see them, so they can carry hidden instructions. Emoji sequences that legitimately
+      use joiners, tags or variation selectors, and the joiners and word breaks that non-Latin
+      scripts need, are allowed, each right after a visible character, and so is a byte order
+      mark at the start of the file. The only invisible characters allowed after another are a
+      joiner after an emoji's presentation selector and the tags of the England, Scotland and
+      Wales flags. Skips when there are no such files it could read.
+    mainPython: no_hidden_unicode.py
+    keywords: ["hidden unicode", "prompt injection", "rules file backdoor", "agents.md"]
+
+  - name: no-imports
+    description: |
+      Opt-in (`forbid_imports: "true"`). Fails when an AGENTS.md file (or a file symlinked to or
+      from one) has an @path import outside code. Codex, Copilot and Zed read @path as plain text,
+      so an imported file reaches only Claude Code, Gemini CLI and Amp. Names each file and import.
+    mainPython: no_imports.py
+    keywords: ["agents.md", "imports", "codex", "portability"]
+
+  - name: no-html-comments
+    description: |
+      Opt-in (`forbid_html_comments: "true"`). Fails when an AGENTS.md file (or a file symlinked
+      to or from one) or an agent doc has an HTML comment outside code. GitHub's rendered view
+      hides comments, but Codex and other agents read them verbatim, so they can carry
+      instructions reviewers never see. Off by default: Claude Code suggests them for maintainer
+      notes.
+    mainPython: no_html_comments.py
+    keywords: ["html comments", "hidden instructions", "prompt injection", "agents.md"]
 
   - name: instruction-file-sections
     description: |
@@ -85,20 +169,41 @@ policies:
 
 inputs:
   canonical_filename:
-    description: The canonical (vendor-neutral) instruction filename
+    description: The canonical (vendor-neutral) instruction filename. It must be a bare file name with no directory (not . or ..), and not CLAUDE.md or CLAUDE.local.md, compared case-insensitively, since the claude policy's claude-md check fails those files; canonical-naming reports any other value as a misconfiguration
     default: "AGENTS.md"
   min_lines:
-    description: Minimum number of lines for the root instruction file (0 to disable)
+    description: Minimum number of lines for the root instruction file, as a whole number with no sign (0 to disable)
     default: "10"
   max_lines:
-    description: Maximum number of lines for any single instruction file (0 to disable)
+    description: Maximum number of lines for any single instruction file, as a whole number with no sign (0 to disable)
     default: "300"
   max_bytes:
-    description: Maximum byte size for any single instruction file (0 to disable)
-    default: "32768"
+    description: Maximum size of any single instruction file (the default, 16 KiB, is how much of each AGENTS.md Devin injects), as a whole number of bytes, 0 to disable, with an optional unit — KiB, MiB, GiB, TiB, PiB or EiB (powers of 1024), or kB/KB, MB, GB, TB, PB or EB (powers of 1000). Kubernetes-style Ki, Mi, Gi, Ti, Pi, Ei and k, M, G, T, P, E also work; 16Ki and 16k mean the same as 16KiB and 16KB. There is no sign, the most is 9223372036854775807 bytes (2**63-1), and ASCII spaces, tabs, CRs and LFs around the value are trimmed. A lowercase b (bits), a bare K and 16B are rejected
+    default: "16384"
   max_total_bytes:
-    description: Maximum combined bytes across all instruction files (0 to disable)
+    description: Maximum combined size of the AGENTS.md files, each distinct file counted once (off by default, since no agent loads every AGENTS.md in a repo at once; instruction-chain-length caps what one session loads), as a whole number of bytes, 0 to disable, with an optional unit — KiB, MiB, GiB, TiB, PiB or EiB (powers of 1024), or kB/KB, MB, GB, TB, PB or EB (powers of 1000). Kubernetes-style Ki, Mi, Gi, Ti, Pi, Ei and k, M, G, T, P, E also work; 16Ki and 16k mean the same as 16KiB and 16KB. There is no sign, the most is 9223372036854775807 bytes (2**63-1), and ASCII spaces, tabs, CRs and LFs around the value are trimmed. A lowercase b (bits), a bare K and 16B are rejected
+    default: "0"
+  max_chain_bytes:
+    description: Maximum bytes a coding agent loads from instruction files in a session in any one directory (the default, 32 KiB, is where Codex truncates what it loads) — Codex, Claude Code, or Claude Code with claude-md-and-agents-md, each as instruction-chain-length models it (not counting AGENTS.override.md, .claude/rules/**/*.md or @imports in a standalone CLAUDE.md) — as a whole number of bytes, 0 to disable, with an optional unit — KiB, MiB, GiB, TiB, PiB or EiB (powers of 1024), or kB/KB, MB, GB, TB, PB or EB (powers of 1000). Kubernetes-style Ki, Mi, Gi, Ti, Pi, Ei and k, M, G, T, P, E also work; 16Ki and 16k mean the same as 16KiB and 16KB. There is no sign, the most is 9223372036854775807 bytes (2**63-1), and ASCII spaces, tabs, CRs and LFs around the value are trimmed. A lowercase b (bits), a bare K and 16B are rejected (instruction-chain-length)
     default: "32768"
+  max_doc_bytes:
+    description: Maximum size of each file in the agent docs directories (16 KiB by default, since a doc pulled in with @ loads whole into the chain, and a 16 KiB doc plus a 16 KiB AGENTS.md fits the 32 KiB chain budget), as a whole number of bytes, 0 to disable, with an optional unit — KiB, MiB, GiB, TiB, PiB or EiB (powers of 1024), or kB/KB, MB, GB, TB, PB or EB (powers of 1000). Kubernetes-style Ki, Mi, Gi, Ti, Pi, Ei and k, M, G, T, P, E also work; 16Ki and 16k mean the same as 16KiB and 16KB. There is no sign, the most is 9223372036854775807 bytes (2**63-1), and ASCII spaces, tabs, CRs and LFs around the value are trimmed. A lowercase b (bits), a bare K and 16B are rejected
+    default: "16384"
+  max_doc_lines:
+    description: Maximum number of lines for each file in the agent docs directories, as a whole number with no sign (0 to disable)
+    default: "0"
+  forbid_imports:
+    description: |
+      Set to `"true"` to run `no-imports`. Off by default, so importing the whole policy doesn't
+      start failing repositories whose AGENTS.md @imports files for Claude Code.
+      Any case; ASCII spaces, tabs, CRs and LFs around the value are trimmed.
+    default: "false"
+  forbid_html_comments:
+    description: |
+      Set to `"true"` to run `no-html-comments`. Off by default, so importing the whole policy
+      doesn't start failing repositories that keep maintainer notes in HTML comments.
+      Any case; ASCII spaces, tabs, CRs and LFs around the value are trimmed.
+    default: "false"
   required_sections:
     description: Comma-separated required section heading substrings (case-insensitive)
     default: "Project Overview,Build Commands"
@@ -125,9 +230,42 @@ example_component_json: |
           "bytes": 3200,
           "sections": ["Project Overview", "Architecture", "Build Commands", "Testing"]
         },
-        "all": [],
-        "count": 2,
-        "total_bytes": 3200
+        "all": [
+          {
+            "path": "AGENTS.md",
+            "dir": ".",
+            "filename": "AGENTS.md",
+            "lines": 85,
+            "bytes": 3200,
+            "is_symlink": false,
+            "references": [
+              { "target": ".agents/docs/testing.md", "kind": "link", "path": ".agents/docs/testing.md", "exists": true }
+            ],
+            "imports": [],
+            "import_bytes": 0,
+            "hidden_unicode": { "count": 0, "kinds": {}, "line_numbers": [] }
+          }
+        ],
+        "count": 1,
+        "total_bytes": 3200,
+        "directories": [
+          { "dir": ".", "files": [{ "filename": "AGENTS.md", "is_symlink": false }] }
+        ]
+      },
+      "agent_docs": {
+        "dirs": [".agents/docs"],
+        "files": [
+          {
+            "path": ".agents/docs/testing.md",
+            "lines": 140,
+            "bytes": 5400,
+            "is_symlink": false,
+            "references": [],
+            "hidden_unicode": { "count": 0, "kinds": {}, "line_numbers": [] }
+          }
+        ],
+        "count": 1,
+        "total_bytes": 5400
       },
       "plans_dir": {
         "exists": true,

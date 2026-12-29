@@ -3,19 +3,21 @@
 
 container-rescan.sh resolves the image to scan out of the docker collector's
 pushed-image record in Component JSON, fetched with `lunar component get-json`.
-The regression these tests lock in: in PR context the script must pass
-`--pr "$LUNAR_COMPONENT_PR"` (and `--git-sha "$LUNAR_COMPONENT_GIT_SHA"`) — the
-Hub resolves an unqualified lookup to the default-branch snapshot
-(`WHERE pr IS NULL`), so without the flags a PR run reads main's Component JSON,
-never sees the image the PR pushed, and skips.
+The regression these tests lock in: the on-push (after-json) run must pin the
+lookup to its own commit — `--git-sha "$LUNAR_COMPONENT_GIT_SHA"`, plus
+`--pr "$LUNAR_COMPONENT_PR"` on a PR. The Hub resolves an unqualified lookup to
+the default branch's latest snapshot (`WHERE pr IS NULL`), so without the flags
+a PR run reads main's Component JSON and a main run reads whatever commit landed
+after it; neither carries the images this commit pushed, so the scan skips.
 
-The mirror-image regression is just as important: on the default branch the
-lookup must stay unpinned. The cron `container-rescan` gets a `head_sha`
-dimension (the latest *ingested* main commit, which may not be collected yet) but
-no `pr`, so pinning there would resolve nothing and silently stop the re-scan.
+The mirror-image regression is just as important: the cron `container-rescan`
+on the default branch must stay unpinned. It gets a `head_sha` dimension (the
+latest *ingested* main commit, which may not be collected yet) but no `pr`, so
+pinning there would resolve nothing and silently stop the re-scan.
 
 The `lunar` stub returns PR-scoped JSON only when `--pr` is present (mirroring
-the Hub) and logs its calls to $CAPTURE; the real script runs as a subprocess
+the Hub), one commit's JSON for `--git-sha` alone when that commit has a
+fixture, and logs its calls to $CAPTURE; the real script runs as a subprocess
 with a stubbed `trivy`.
 """
 
@@ -94,6 +96,17 @@ class Base(unittest.TestCase):
                   for a in "$@"; do
                     if [ "$a" = "--pr" ]; then cat "$MOCK_DIR/pr.json"; exit 0; fi
                   done
+                  # --git-sha alone resolves that one commit, which need not be
+                  # main's latest. A commit with no sha-<sha>.json fixture
+                  # resolves to main.json.
+                  sha=""; prev=""
+                  for a in "$@"; do
+                    [ "$prev" = "--git-sha" ] && sha="$a"
+                    prev="$a"
+                  done
+                  if [ -n "$sha" ] && [ -f "$MOCK_DIR/sha-$sha.json" ]; then
+                    cat "$MOCK_DIR/sha-$sha.json"; exit 0
+                  fi
                   cat "$MOCK_DIR/main.json"
                   exit 0
                 fi
@@ -245,14 +258,28 @@ class DefaultBranchLookupTest(Base):
         self.assertEqual(scan["image"], self.MAIN_IMAGE)
         self.assertEqual(scan["source"]["integration"], "cron")
 
-    def test_after_json_push_to_main_is_not_pinned(self):
-        # An after-json run on a main push has head_sha but no pr: default-branch
-        # latest is already the commit being scanned, so leave it unpinned.
-        env = dict(self.CRON_ENV, LUNAR_COLLECTOR_NAME="trivy.container-scan")
+    def test_after_json_push_to_main_reads_its_own_commit(self):
+        # main moved on before the read (a [skip ci] bot commit seconds after
+        # the push), so the default branch's latest snapshot no longer carries
+        # this commit's push record. Pre-fix the unpinned read got that newer
+        # commit, found no push, and skipped; the on-push run must pin its sha.
+        self.fixture("main.json", self.NO_PUSH_JSON)
+        self.fixture("sha-deadbeef.json", self.MAIN_JSON)
+        env = dict(self.CRON_ENV, LUNAR_COLLECTOR_NAME="trivy.container-scan",
+                   LUNAR_CONTAINER_SCAN_TEST_RESOLVE_BUDGET="2",
+                   LUNAR_CONTAINER_SCAN_TEST_BACKOFF_STEP="1")
         result, log = self.run_script(env)
         self.assertEqual(result.returncode, 0, msg=result.stderr)
-        self.assertNotIn("--git-sha", self.getjson_calls(log)[0])
+        calls = self.getjson_calls(log)
+        self.assertEqual(len(calls), 1, msg=log)
+        self.assertIn("--git-sha deadbeef", calls[0])
+        self.assertNotIn("--pr", calls[0])
         self.assertIn(f"Scanning image: {self.MAIN_IMAGE}", result.stderr)
+        scan = self.collected(log, ".container_scan")
+        self.assertIsNotNone(scan, msg=log)
+        self.assertEqual(scan["image"], self.MAIN_IMAGE)
+        self.assertEqual(scan["source"]["integration"], "after-json")
+        self.assertEqual(scan["source"]["collected_sha"], "deadbeef")
 
 
 class SkipSafetyTest(Base):
@@ -358,6 +385,23 @@ class MultiImageTest(Base):
         self.assertEqual(scan["findings"][0]["image"], self.MAIN_IMAGE)
         self.assertEqual(scan["findings"][0]["cve"], "CVE-2026-0001")
 
+
+    def test_records_the_other_ids_of_an_advisory_as_aliases(self):
+        # trivy reports the CVE and lists the GitHub advisory under VendorIDs,
+        # so an exemption written against the GHSA id can still match it.
+        results = json.loads(self.TRIVY_RESULTS)
+        vulns = results["Results"][0]["Vulnerabilities"]
+        vulns.insert(0, {"Severity": "HIGH", "PkgName": "tar", "InstalledVersion": "7.5.22",
+                         "VulnerabilityID": "CVE-2026-140230", "FixedVersion": "8.0.0",
+                         "VendorIDs": ["GHSA-xm6h-2993-3ch9"]})
+        self.fixture("trivy-results.json", json.dumps(results))
+        result, log = self.run_script(dict(self.CRON_ENV))
+        self.assertEqual(result.returncode, 0, msg=result.stderr)
+        tar, curl = self.collected(log, ".container_scan")["findings"]
+        self.assertEqual(tar["cve"], "CVE-2026-140230")
+        self.assertEqual(tar["aliases"], ["GHSA-xm6h-2993-3ch9"])
+        self.assertNotIn("aliases", curl)
+
     def test_one_failing_image_is_recorded_and_the_rest_still_scan(self):
         self.fixture("main.json", self.MULTI_JSON)
         self.failing_scanner(self.IMAGES[1])
@@ -387,6 +431,84 @@ class MultiImageTest(Base):
         scan = self.collected(log, ".container_scan")
         self.assertEqual(scan["image"], "ghcr.io/acme/worker:v1")
         self.assertEqual([i["image"] for i in scan["images"]], ["ghcr.io/acme/api:v1", "ghcr.io/acme/worker:v1"])
+
+
+class CvssTest(Base):
+    """Each finding carries the V3 and V4 CVSS base scores trivy reports per source,
+    the version read off the vector. V2 is ignored, and the key is omitted, never
+    written empty, when nothing is left."""
+
+    VULN = {
+        "Severity": "HIGH", "PkgName": "golang.org/x/net", "InstalledVersion": "v0.10.0",
+        "VulnerabilityID": "CVE-2023-39325", "Title": "rapid stream resets", "FixedVersion": "0.17.0",
+        "CVSS": {
+            "nvd": {"V2Vector": "AV:N/AC:L/Au:N/C:N/I:N/A:P", "V2Score": 5,
+                    "V3Vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H", "V3Score": 7.5},
+            "ghsa": {"V3Vector": "CVSS:3.0/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H", "V3Score": 7.5,
+                     "V40Vector": "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:N/VI:N/VA:H/SC:N/SI:N/SA:N",
+                     "V40Score": 8.7},
+            "redhat": {"V3Score": 5.9},
+            "bitnami": {"V2Vector": "AV:N/AC:L/Au:N/C:N/I:N/A:C", "V2Score": 7.8},
+        },
+    }
+
+    def findings(self, vulns=None):
+        if vulns is not None:
+            results = json.loads(self.TRIVY_RESULTS)
+            results["Results"][0]["Vulnerabilities"] = vulns
+            self.fixture("trivy-results.json", json.dumps(results))
+        result, log = self.run_script(dict(self.CRON_ENV))
+        self.assertEqual(result.returncode, 0, msg=result.stderr)
+        return self.collected(log, ".container_scan")["findings"]
+
+    def test_v3_and_v4_scores_are_copied_per_source(self):
+        [finding] = self.findings([self.VULN])
+        # A V3 score with no vector prefix to read the minor version from is "3".
+        self.assertEqual(finding["cvss"], [
+            {"id": "CVE-2023-39325", "source": "nvd", "version": "3.1", "score": 7.5},
+            {"id": "CVE-2023-39325", "source": "ghsa", "version": "3.0", "score": 7.5},
+            {"id": "CVE-2023-39325", "source": "ghsa", "version": "4.0", "score": 8.7},
+            {"id": "CVE-2023-39325", "source": "redhat", "version": "3", "score": 5.9}])
+        # Appended after the existing keys, which keep their order.
+        self.assertEqual(list(finding), [
+            "severity", "package", "version", "ecosystem", "cve", "title", "fix_version",
+            "fixable", "image", "cvss"])
+
+    def test_cvss_is_absent_when_trivy_reports_none(self):
+        # The stock vulnerability has no CVSS: the finding is unchanged.
+        [finding] = self.findings()
+        self.assertEqual(finding, {
+            "severity": "high", "package": "curl", "version": "8.1.0", "ecosystem": "debian",
+            "cve": "CVE-2026-0001", "title": "curl flaw", "fix_version": "8.2.0",
+            "fixable": True, "image": self.MAIN_IMAGE})
+
+    def test_v2_only_scores_are_omitted_not_written_empty(self):
+        vuln = dict(self.VULN, CVSS={"bitnami": self.VULN["CVSS"]["bitnami"]})
+        [finding] = self.findings([vuln])
+        self.assertNotIn("cvss", finding)
+
+
+class PushFormsTest(Base):
+    """Every docker form that ships an image is scanned; forms that don't push are not."""
+
+    CMDS = [
+        "docker image push reg/a:1",
+        "docker buildx build --push=true -t reg/b:1 .",
+        "docker buildx build --output type=registry -t reg/c:1 .",
+        "docker buildx build -o type=image,name=reg/d:1,push=true .",
+        "docker buildx build --push=false -t reg/no:1 .",
+        "docker buildx build --output type=image,push=false -t reg/no:2 .",
+        "docker buildx build --output type=docker -t reg/no:3 .",
+        "docker image ls",
+    ]
+
+    def test_scans_each_pushing_form_and_skips_the_rest(self):
+        self.fixture("main.json", json.dumps(
+            {"containers": {"native": {"docker": {"cicd": {"cmds": [{"cmd": c} for c in self.CMDS]}}}}}))
+        result, log = self.run_script(dict(self.CRON_ENV))
+        self.assertEqual(result.returncode, 0, msg=result.stderr)
+        scanned = [ln.split()[-1] for ln in log.splitlines() if ln.startswith("TRIVY:")]
+        self.assertEqual(scanned, ["reg/a:1", "reg/b:1", "reg/c:1", "reg/d:1"])
 
 
 class ProvenanceTest(Base):

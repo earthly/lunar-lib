@@ -94,6 +94,17 @@ policies:
     mainPython: ./system-exists.py
     keywords: ["backstage", "system", "referential integrity", "catalog", "cross-reference"]
 
+  - name: system-valid
+    description: |
+      Checks spec.system in two steps and fails at the first broken one: it
+      is not set, or it does not resolve to a System in the Backstage catalog.
+      One check for what `system-set` and `system-exists` report separately.
+      Fails if the catalog file is missing, like `system-set`. Skips when
+      spec.system is set but can't be looked up: the collector has no
+      `backstage_url`, or the lookup errored.
+    mainPython: ./system-valid.py
+    keywords: ["backstage", "system", "referential integrity", "catalog", "grouping"]
+
   - name: system-domain-exists
     description: |
       Verifies that the domain the component's system belongs to actually
@@ -109,13 +120,42 @@ policies:
       catalog file, typically owned by another team, not this component's).
       Passes when there is nothing to cross-check — no `spec.system` declared,
       the system itself did not resolve (that is `system-exists`'s failure to
-      report), or the system belongs to no domain. Skips (passes) when
+      report), or the system belongs to no domain (that is
+      `system-domain-set`'s). Skips (passes) when
       referential integrity was not performed — the `backstage` collector is
       not configured with `backstage_url` (no `.refs.checked`) — or the lookup
       errored transiently (`.refs.system_domain.error`), so an unconfigured
       collector or a Backstage outage never turns this red.
     mainPython: ./system-domain-exists.py
     keywords: ["backstage", "domain", "system", "referential integrity", "catalog", "cross-reference", "transitive"]
+
+  - name: system-domain-set
+    description: |
+      Verifies that the system the component belongs to is itself assigned to
+      a domain (`System.spec.domain`) that exists in the Backstage catalog,
+      read from the collector's `.catalog.native.backstage.refs.system` and
+      `.refs.system_domain`. Fails when the system declares no domain, or one
+      that is not in Backstage (`system-domain-exists` fails on that too),
+      naming the System to fix. Skips when there is no System to check: no
+      `spec.system` is declared, or the system does not resolve (`system-set`
+      and `system-exists` report those). Also skips when the collector has no
+      `backstage_url`, a lookup errored, or the collector predates
+      `has_domain`.
+    mainPython: ./system-domain-set.py
+    keywords: ["backstage", "domain", "system", "referential integrity", "catalog", "transitive", "domain assignment"]
+
+  - name: system-domain-valid
+    description: |
+      Follows spec.system to its System in the Backstage catalog and on to
+      that System's domain, and fails at the first broken step: the System
+      does not exist, it belongs to no domain, or its domain does not exist.
+      Each failure names the System. One check for what `system-exists`,
+      `system-domain-set` and `system-domain-exists` report separately.
+      Fails if the catalog file is missing, like `system-set`. Skips when no
+      `spec.system` is declared (`system-set` reports that), when the
+      collector has no `backstage_url`, or when a lookup errored.
+    mainPython: ./system-domain-valid.py
+    keywords: ["backstage", "domain", "system", "referential integrity", "catalog", "transitive", "domain assignment"]
 
   - name: required-annotations
     description: |
@@ -141,6 +181,16 @@ policies:
     mainPython: ./required-tag-patterns.py
     keywords: ["backstage", "tags", "tag patterns", "glob", "required", "metadata"]
 
+  - name: required-link-types
+    description: |
+      Verifies that catalog-info.yaml has a `metadata.links` entry of each
+      configured link type (e.g. `runbook`, `dashboard`), matched exactly on
+      the link's `type`. Configure via the `required_link_types` input.
+      Skipped when no link types are required (the default). Fails if the
+      catalog file is missing or any required type has no link.
+    mainPython: ./required-link-types.py
+    keywords: ["backstage", "links", "link type", "runbook", "dashboard", "required", "metadata"]
+
   - name: disallowed-annotations
     description: |
       Verifies that catalog-info.yaml declares none of a configurable set
@@ -160,6 +210,38 @@ policies:
     mainPython: ./disallowed-tag-patterns.py
     keywords: ["backstage", "tags", "tag patterns", "glob", "disallowed", "forbidden"]
 
+  - name: dependencies-documented
+    description: |
+      Verifies that catalog-info.yaml declares the component's dependencies:
+      a non-empty `spec.dependsOn`, or a non-empty comma-separated value in
+      the annotation named by the `dependencies_annotation` input. Targets
+      are not looked up in the catalog. Skipped unless `require_dependencies`
+      is `"true"`. Fails if the catalog file is missing or declares no
+      dependencies.
+    mainPython: ./dependencies-documented.py
+    keywords: ["backstage", "dependencies", "dependsOn", "dependency mapping", "metadata"]
+
+  - name: allowed-types
+    description: |
+      Verifies that catalog-info.yaml `spec.type` is one of the values in the
+      `allowed_types` input (e.g. `service,website,library`), matched exactly
+      and case-sensitively. Skipped when no types are configured (the
+      default). Fails if the catalog file is missing, or `spec.type` is
+      missing or not in the list.
+    mainPython: ./allowed-types.py
+    keywords: ["backstage", "type", "spec.type", "allowed values", "taxonomy"]
+
+  - name: allowed-lifecycles
+    description: |
+      Verifies that catalog-info.yaml `spec.lifecycle` is one of the values in
+      the `allowed_lifecycles` input (e.g. `production,experimental`), matched
+      exactly and case-sensitively. Skipped when no lifecycles are configured
+      (the default), and when `spec.lifecycle` is missing, which
+      `lifecycle-set` reports. Fails if the catalog file is missing or the
+      value is not in the list.
+    mainPython: ./allowed-lifecycles.py
+    keywords: ["backstage", "lifecycle", "spec.lifecycle", "allowed values", "taxonomy"]
+
 inputs:
   skip_when_no_catalog_info:
     description: |
@@ -171,16 +253,42 @@ inputs:
       One switch for the whole family, and the only place their missing-file
       behaviour is described. With the default (`"false"`) a missing catalog
       file fails `catalog-info-exists`, `catalog-info-valid`, `owner-set`,
-      `lifecycle-set` and `system-set`; fails `required-annotations` and
-      `required-tag-patterns` when those are configured; passes the two
+      `lifecycle-set`, `system-set` and `system-domain-valid`; fails
+      `required-annotations`, `required-tag-patterns`, `required-link-types`,
+      `dependencies-documented`, `allowed-types` and `allowed-lifecycles`
+      when those are configured; passes the two
       `disallowed-*` deny-checks, since nothing forbidden can be present
-      without a file; and skips the three referential-integrity checks, which
-      have nothing to cross-check. With `"true"` all twelve skip instead —
+      without a file; and skips the other referential-integrity checks, which
+      have nothing to cross-check. With `"true"` every check skips instead —
       the `disallowed-*` pair included, so a component that is not in the
       catalog reports no green passes it did not earn.
 
       Only the file's absence is affected: a component that has a
       catalog-info.yaml is held to every check either way.
+
+      With the collector's `catalog_api_fallback`, a component with no file
+      can still carry its entity, fetched from the catalog API. The file
+      checks, `catalog-info-exists` and `catalog-info-valid`, treat it as
+      no file unless `require_catalog_file` is `"false"`. Every other check
+      evaluates the fetched entity in either mode, and its failures name the
+      file the entity is defined in.
+    default: "false"
+  require_catalog_file:
+    description: |
+      Whether `catalog-info-exists` and `catalog-info-valid` need a literal
+      catalog-info.yaml. Set to `"false"` to also accept an entity the
+      collector fetched from the catalog API (`catalog_api_fallback`): it is
+      in Backstage, and Backstage validated it on ingestion. Has no effect
+      without the fallback.
+    default: "true"
+  skip_when_lookup_fails:
+    description: |
+      For a catalog-info.yaml that holds only a Location, whose entity the
+      collector's `catalog_api_fallback` couldn't fetch because Backstage
+      failed (an error status, a timeout, a rejected credential or an
+      unreadable reply): `"true"` skips the checks that judge the entity
+      instead of failing them on the Location. Off by default, they fail and
+      name the error. A ref the catalog doesn't have still fails.
     default: "false"
   required_annotations:
     description: |
@@ -219,6 +327,14 @@ inputs:
       case-insensitive. Empty (the default) disables the
       `required-tag-patterns` check.
     default: ""
+  required_link_types:
+    description: |
+      Comma-separated list of link types; catalog-info.yaml
+      `metadata.links` must include an entry whose `type` is each of them.
+      Example: `runbook,dashboard`. Matching is exact and case-sensitive,
+      and only the `type` is compared, not the link's title or URL. Empty
+      (the default) disables the `required-link-types` check.
+    default: ""
   disallowed_annotations:
     description: |
       Comma-separated list of annotation keys that must NOT be present in
@@ -232,4 +348,33 @@ inputs:
       `metadata.tags` must NOT include any tag matching these patterns.
       Example: `deprecated/*,internal-only`. Matching is case-insensitive.
       Empty (the default) disables the `disallowed-tag-patterns` check.
+    default: ""
+  require_dependencies:
+    description: |
+      Set to `"true"` to enforce `dependencies-documented`. Off by default,
+      so importing the whole policy doesn't fail every component that
+      declares no dependencies.
+    default: "false"
+  dependencies_annotation:
+    description: |
+      Annotation key that also counts as declared dependencies when its
+      value is a non-empty comma-separated list, for catalogs that record
+      dependencies there instead of in `spec.dependsOn`. Example:
+      `example.com/dependencies`. Empty (the default) checks
+      `spec.dependsOn` only.
+    default: ""
+  allowed_types:
+    description: |
+      Comma-separated list of allowed `spec.type` values. Example:
+      `service,website,library`. Matching is exact and case-sensitive, and
+      applies to the primary entity whatever its kind, so an `API` entity's
+      type (e.g. `openapi`) needs listing too. Empty (the default) disables
+      the `allowed-types` check.
+    default: ""
+  allowed_lifecycles:
+    description: |
+      Comma-separated list of allowed `spec.lifecycle` values. Example:
+      `production,experimental,deprecated`. Matching is exact and
+      case-sensitive. Empty (the default) disables the `allowed-lifecycles`
+      check.
     default: ""

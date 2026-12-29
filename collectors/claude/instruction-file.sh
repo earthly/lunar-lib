@@ -1,97 +1,56 @@
 #!/bin/bash
 set -e
 
-# Discover CLAUDE.md instruction files.
-# Writes to both ai.native.claude.instruction_file and ai.instructions.all[]
-# for normalized cross-tool access.
+# Discover CLAUDE.md and CLAUDE.local.md instruction files in the component,
+# in any directory (.claude/ included) and with names in any letter case, as
+# Claude Code reads claude.md on a case-insensitive filesystem. Paths are
+# reported as they are on disk.
+# Writes the main CLAUDE.md to ai.native.claude.instruction_file (only when
+# one exists; never a CLAUDE.local.md), appends every file of either name to
+# ai.instructions.all[] (told apart by filename), and always writes
+# ai.native.claude.instruction_files so policies can tell "no CLAUDE.md"
+# from "collector not enabled".
 
-FILES=$(find . \( -type f -o -type l \) -name CLAUDE.md -not -path '*/node_modules/*' -not -path '*/.git/*' 2>/dev/null || true)
+FILES=$(find . \( -type f -o -type l \) \( -iname CLAUDE.md -o -iname CLAUDE.local.md \) \
+  -not -path '*/node_modules/*' -not -path '*/.git/*' 2>/dev/null \
+  | LC_ALL=C sort || true)
+NAMED=$(printf '%s\n' "$FILES" | grep -i '/CLAUDE\.md$' || true)
+
+# write_marker <CLAUDE.md count> <CLAUDE.local.md count>
+write_marker() {
+  jq -n --argjson count "$1" --argjson local "$2" \
+    '{ file_count: $count, local_file_count: $local, source: { tool: "find", integration: "code" } }' \
+    | lunar collect -j ".ai.native.claude.instruction_files" -
+}
+
+count() { printf '%s\n' "$1" | grep -c . || true; }
 
 if [ -z "$FILES" ]; then
+  write_marker 0 0
   exit 0
 fi
 
-# Use the first file found (prefer root)
-ROOT_FILE=""
-FIRST_FILE=""
-while IFS= read -r file; do
-  [ -z "$file" ] && continue
-  FIRST_FILE="${FIRST_FILE:-$file}"
+# describe <file>: JSON for one CLAUDE.md or CLAUDE.local.md
+describe() {
+  local file="$1" filepath dirpath lines=0 bytes=0 is_symlink=false symlink_target=null
   filepath="${file#./}"
   dirpath=$(dirname "$filepath")
-  if [ "$dirpath" = "." ]; then
-    ROOT_FILE="$file"
-    break
+  if [ -f "$file" ] && [ -r "$file" ]; then
+    lines=$(wc -l < "$file" | tr -d ' ')
+    bytes=$(wc -c < "$file" | tr -d ' ')
   fi
-done <<< "$FILES"
-
-FILE="${ROOT_FILE:-$FIRST_FILE}"
-filepath="${FILE#./}"
-
-if [ -r "$FILE" ]; then
-  lines=$(wc -l < "$FILE" | tr -d ' ')
-  bytes=$(wc -c < "$FILE" | tr -d ' ')
-else
-  lines=0
-  bytes=0
-fi
-
-is_symlink=false
-symlink_target="null"
-if [ -L "$FILE" ]; then
-  is_symlink=true
-  target=$(readlink "$FILE")
-  symlink_target=$(jq -n --arg t "$target" '$t')
-fi
-
-# Write to native path
-jq -n \
-  --argjson exists true \
-  --arg path "$filepath" \
-  --argjson lines "$lines" \
-  --argjson bytes "$bytes" \
-  --argjson is_symlink "$is_symlink" \
-  --argjson symlink_target "$symlink_target" \
-  '{
-    exists: $exists,
-    path: $path,
-    lines: $lines,
-    bytes: $bytes,
-    is_symlink: $is_symlink,
-    symlink_target: $symlink_target
-  }' | lunar collect -j ".ai.native.claude.instruction_file" -
-
-# Also append to normalized array for cross-tool access
-while IFS= read -r file; do
-  [ -z "$file" ] && continue
-  filepath="${file#./}"
-  dirpath=$(dirname "$filepath")
-  filename=$(basename "$filepath")
-
-  if [ -r "$file" ]; then
-    flines=$(wc -l < "$file" | tr -d ' ')
-    fbytes=$(wc -c < "$file" | tr -d ' ')
-  else
-    flines=0
-    fbytes=0
-  fi
-
-  fis_symlink=false
-  fsymlink_target="null"
   if [ -L "$file" ]; then
-    fis_symlink=true
-    ftarget=$(readlink "$file")
-    fsymlink_target=$(jq -n --arg t "$ftarget" '$t')
+    is_symlink=true
+    symlink_target=$(jq -n --arg t "$(readlink "$file")" '$t')
   fi
-
   jq -n \
     --arg path "$filepath" \
     --arg dir "$dirpath" \
-    --arg filename "$filename" \
-    --argjson lines "$flines" \
-    --argjson bytes "$fbytes" \
-    --argjson is_symlink "$fis_symlink" \
-    --argjson symlink_target "$fsymlink_target" \
+    --arg filename "$(basename "$filepath")" \
+    --argjson lines "$lines" \
+    --argjson bytes "$bytes" \
+    --argjson is_symlink "$is_symlink" \
+    --argjson symlink_target "$symlink_target" \
     '{
       path: $path,
       dir: $dir,
@@ -100,5 +59,27 @@ while IFS= read -r file; do
       bytes: $bytes,
       is_symlink: $is_symlink,
       symlink_target: $symlink_target
-    }' | lunar collect -j ".ai.instructions.all[]" -
+    }'
+}
+
+# Main file: the root CLAUDE.md, then .claude/CLAUDE.md (each matched in any letter case), then the
+# first CLAUDE.md by path in byte order (LC_ALL=C).
+if [ -n "$NAMED" ]; then
+  FILE=""
+  for candidate in ./CLAUDE.md ./.claude/CLAUDE.md; do
+    FILE=$(printf '%s\n' "$NAMED" | grep -ixF "$candidate" | head -n 1 || true)
+    [ -n "$FILE" ] && break
+  done
+  FILE="${FILE:-$(printf '%s\n' "$NAMED" | head -n 1)}"
+  describe "$FILE" | jq '{
+    exists: true, path, lines, bytes, is_symlink, symlink_target
+  }' | lunar collect -j ".ai.native.claude.instruction_file" -
+fi
+
+# Also append to normalized array for cross-tool access
+while IFS= read -r file; do
+  [ -z "$file" ] && continue
+  describe "$file" | lunar collect -j ".ai.instructions.all[]" -
 done <<< "$FILES"
+
+write_marker "$(count "$NAMED")" "$(($(count "$FILES") - $(count "$NAMED")))"

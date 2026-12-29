@@ -23,6 +23,7 @@ collectors:
   - uses: github://earthly/lunar-lib/collectors/trivy@v1.1.0
   - uses: github://earthly/lunar-lib/collectors/syft@v1.1.0
   - uses: github://earthly/lunar-lib/collectors/semgrep@v1.1.0
+    exclude: [auto]  # needs a ruleset; see the semgrep README
   - uses: github://earthly/lunar-lib/collectors/snyk@v1.1.0
   - uses: github://earthly/lunar-lib/collectors/codeql@v1.1.0
 

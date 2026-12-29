@@ -1,12 +1,34 @@
 #!/bin/bash
+
+# LUNAR_COMPONENT_ID / LUNAR_COMPONENT_PR are injected by the Lunar runtime —
+# they are not local assignments or typos of each other.
+# shellcheck disable=SC2153
 set -e
 
+# helpers.sh sits alongside this script in the collector dir at runtime.
+# shellcheck disable=SC1091
 source "$(dirname "$0")/helpers.sh"
 
 # Only run in PR context.
 if [ -z "${LUNAR_COMPONENT_PR:-}" ]; then
   echo "Not in a PR context, skipping." >&2
   exit 0
+fi
+
+resolve_ticket_path || exit 1
+
+# With github_app set, mint a token from that Hub GitHub App (`lunar github-app add`)
+# instead of using the GH_TOKEN secret. The token asks for only the permissions this
+# script uses, so an App without them falls back; github_app_only turns that off.
+if [ -n "${LUNAR_VAR_GITHUB_APP:-}" ] && APP_TOKEN=$(lunar github-app get-token "$LUNAR_VAR_GITHUB_APP" --permission pull_requests=read) \
+    && [ -n "$APP_TOKEN" ]; then
+  echo "GitHub auth: GitHub App $LUNAR_VAR_GITHUB_APP" >&2
+  export LUNAR_SECRET_GH_TOKEN="$APP_TOKEN"
+elif [ "${LUNAR_VAR_GITHUB_APP_ONLY:-false}" = "true" ]; then
+  echo "GitHub auth: no token from GitHub App ${LUNAR_VAR_GITHUB_APP:-(github_app is not set)}, and github_app_only is set" >&2
+  exit 1
+elif [ -n "${LUNAR_VAR_GITHUB_APP:-}" ]; then
+  echo "GitHub auth: GH_TOKEN secret, because GitHub App $LUNAR_VAR_GITHUB_APP minted no token" >&2
 fi
 
 # Require GH_TOKEN to fetch PR metadata.
@@ -56,12 +78,21 @@ SAFE_TICKET_KEY=$(echo "$TICKET_KEY" | sed "s/'/''/g")
 SAFE_COMPONENT_ID=$(echo "$LUNAR_COMPONENT_ID" | sed "s/'/''/g")
 SAFE_PR=$(echo "$LUNAR_COMPONENT_PR" | sed "s/'/''/g")
 
+# The id recorded at TICKET_PATH, e.g. component_json->'vcs'->'pr'->'ticket'->>'id'.
+# resolve_ticket_path admits only letters, digits and underscores per segment.
+ID_EXPR="component_json"
+IFS='.' read -ra SEGMENTS <<< "${TICKET_PATH#.}"
+for SEGMENT in "${SEGMENTS[@]}"; do
+  ID_EXPR+="->'${SEGMENT}'"
+done
+ID_EXPR+="->>'id'"
+
 # Query for other PRs using the same ticket.
 QUERY="
   SELECT COUNT(DISTINCT (component_id, pr))
   FROM components_latest
   WHERE pr IS NOT NULL
-    AND component_json->'vcs'->'pr'->'ticket'->>'id' = '${SAFE_TICKET_KEY}'
+    AND ${ID_EXPR} = '${SAFE_TICKET_KEY}'
     AND NOT (component_id = '${SAFE_COMPONENT_ID}' AND pr::text = '${SAFE_PR}')
 "
 
@@ -73,4 +104,4 @@ if ! [[ "$REUSE_COUNT" =~ ^[0-9]+$ ]]; then
   exit 1
 fi
 
-lunar collect -j ".vcs.pr.ticket.reuse_count" "$REUSE_COUNT"
+lunar collect -j "${TICKET_PATH}.reuse_count" "$REUSE_COUNT"

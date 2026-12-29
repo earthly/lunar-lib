@@ -40,30 +40,29 @@ else
   # Derive the images from what the component actually PUSHED, not just what it
   # built. The docker collector records every CI docker command in
   # .containers.native.docker.cicd.cmds[]; we take every one that shipped an
-  # image — a `docker push <ref>`, or a build with `--push` (`docker build
-  # --push` / `docker buildx build --push -t <ref>`) — in push order, the same
+  # image — a `docker push <ref>` / `docker image push <ref>`, or a build with
+  # `--push` / `--push=true` or a registry `--output` (`type=registry`, or
+  # `push=true` with the ref from `-t` or `name=`) — in push order, the same
   # ref pushed twice counting once. .containers.builds[] is "what was built"
   # (test/dry-run builds that never shipped land there too, and a push in a
   # separate job isn't reflected), so it's the wrong source for "what shipped".
   # (Per Fry review on #221.)
   #
-  # In PR context, pin the lookup to the commit being scanned. get-json does not
-  # default these from the environment: with neither flag it resolves the
-  # default-branch snapshot (`WHERE pr IS NULL`), so on a PR it returns main's
-  # Component JSON — a different commit, whose docker record does not carry this
-  # PR's pushed images — and the scan below skips. --git-sha alongside --pr
-  # narrows to the exact commit instead of the PR's latest, so the results
-  # describe the images this commit actually shipped.
+  # Pin the lookup to the commit being scanned. get-json does not default these
+  # from the environment: with neither flag it resolves the default branch's
+  # LATEST snapshot (`WHERE pr IS NULL`) — a different commit on a PR, and on main
+  # once main has moved on (say, a [skip ci] bot commit seconds after the push).
+  # That commit's docker record lacks this commit's pushed images, so the scan
+  # below skips. --pr narrows to the PR; --git-sha to the exact commit.
   #
-  # Only in PR context. On the default branch — the cron `container-rescan`, and
-  # an after-json run on a push to main — the unpinned default-branch lookup is
-  # already the right one, so it is left untouched. It is also the more robust
-  # one there: the cron's head_sha is the latest *ingested* main commit, which
-  # may not have been collected yet, and pinning to it would resolve nothing and
-  # silently stop the re-scan.
+  # The on-push (after-json) leg is pinned on every branch: its wave fires for one
+  # (component, sha). The cron `container-rescan` is pinned only on a PR — on the
+  # default branch its head_sha is the latest *ingested* main commit, which may
+  # not have been collected yet, so pinning would resolve nothing and silently
+  # stop the re-scan.
   json_args=()
-  if [ -n "${LUNAR_COMPONENT_PR:-}" ]; then
-    json_args=(--pr "$LUNAR_COMPONENT_PR")
+  [ -n "${LUNAR_COMPONENT_PR:-}" ] && json_args=(--pr "$LUNAR_COMPONENT_PR")
+  if [ -n "${LUNAR_COMPONENT_PR:-}" ] || [ "$INTEGRATION" = "after-json" ]; then
     [ -n "${LUNAR_COMPONENT_GIT_SHA:-}" ] && json_args+=(--git-sha "$LUNAR_COMPONENT_GIT_SHA")
   fi
 
@@ -71,14 +70,27 @@ else
   # once. Reads a Component JSON blob on stdin.
   pushed_image_refs() {
     jq -r '
+      def tag_ref($t):
+        [ range(0; ($t | length)) as $i | select($t[$i] == "-t" or $t[$i] == "--tag") | $t[$i+1] ] | first // "";
+      # buildx --output/-o values, each split into its comma-separated keys.
+      def outputs($t):
+        [ range(0; ($t | length)) as $i
+          | if ($t[$i] == "-o" or $t[$i] == "--output") then $t[$i+1]
+            elif ($t[$i] | startswith("--output=")) then ($t[$i] | ltrimstr("--output="))
+            else empty end
+          | select(. != null) | split(",") ];
       def ref_if_pushed:
         (split(" ") | map(select(. != ""))) as $t
-        | (($t[1:] | map(select(startswith("-") | not)) | first) // "") as $sub
-        | if $sub == "push"
+        | ($t[1:] | map(select(startswith("-") | not))) as $w
+        | if $w[0] == "push" or ($w[0] == "image" and $w[1] == "push")
           then ((($t | index("push")) // -1) as $pi
                 | if $pi < 0 then "" else ($t[($pi+1):] | map(select(startswith("-") | not)) | first // "") end)
-          elif ($t | any(. == "--push"))
-          then ([ range(0; ($t | length)) as $i | select($t[$i] == "-t" or $t[$i] == "--tag") | $t[$i+1] ] | first // "")
+          elif ($t | any(. == "--push" or . == "--push=true"))
+          then tag_ref($t)
+          elif (outputs($t) | any(index("type=registry") != null or index("push=true") != null))
+          then (tag_ref($t) as $r
+                | if $r != "" then $r
+                  else (outputs($t) | map(.[] | select(startswith("name=")) | ltrimstr("name=")) | first // "") end)
           else "" end;
       (.containers.native.docker.cicd.cmds // [])
       | map((.cmd // "") | ref_if_pushed)
@@ -88,14 +100,14 @@ else
     '
   }
 
-  # The read races the record that dispatched this run, so it is RETRIED.
+  # On Hubs before 4.9.0 the read races the record that dispatched this run, so
+  # it is RETRIED.
   #
   # The after-json wave fires off the LIVE hub.merged_collection_blobs row the
-  # instant the push record lands, but `lunar component get-json` resolves
-  # through public.components[_latest] -> mat.component_json — a copy the Hub's
-  # mat workers drain asynchronously. So this collector can be dispatched by a
-  # record it cannot yet read, and sha-pinning does not help: a pinned read goes
-  # through the same mat copy.
+  # instant the push record lands. Hub 4.9.0+ serves a --git-sha read from that
+  # row. Older Hubs resolve even a pinned read through public.components ->
+  # mat.component_json, a copy their mat workers drain asynchronously, so this
+  # collector can be dispatched by a record it cannot yet read.
   #
   # Measured on an internal Hub, 12 days, 452 container-scan waves on one
   # component: 66 shas had a push record that landed BEFORE the run started and
@@ -280,6 +292,17 @@ for IMAGE_REF in "${IMAGE_REFS[@]}"; do
   # .sca normalization; adds image + os).
   jq -c --arg image "$IMAGE_REF" '
     def vulns: [.Results[]?.Vulnerabilities[]?];
+    # Other ids for the same advisory (trivy reports the CVE and lists the GHSA here),
+    # so an exemption written against either id matches. Absent when none.
+    def aliases: ([.VendorIDs[]? | strings] - [.VulnerabilityID] | unique)
+      | if length > 0 then {aliases: .} else {} end;
+    # V3/V4 base scores per source, the version read off the vector prefix. Absent when none.
+    def cvss: .VulnerabilityID as $id
+      | [.CVSS | objects | to_entries[] | .key as $src | .value
+         | ((.V3Score | numbers) as $s
+            | {id: $id, source: $src, version: ((.V3Vector // "" | capture("^CVSS:(?<v>3\\.[0-9]+)/").v) // "3"), score: $s}),
+           ((.V40Score | numbers) as $s | {id: $id, source: $src, version: "4.0", score: $s})]
+      | if length > 0 then {cvss: .} else {} end;
     # Registry digest of what was scanned — the recorded ref is usually a
     # floating tag. repoDigests only: manifestDigest is the platform manifest,
     # not the index digest a registry promotes. Unresolvable stays absent.
@@ -308,7 +331,7 @@ for IMAGE_REF in "${IMAGE_REFS[@]}"; do
         fix_version: (.FixedVersion // null),
         fixable:     (.FixedVersion != null and .FixedVersion != ""),
         image:       $image
-      }],
+      } + aliases + cvss],
       summary: {
         has_critical: ([vulns[] | select(.Severity == "CRITICAL")] | length > 0),
         has_high:     ([vulns[] | select(.Severity == "HIGH")]     | length > 0),

@@ -1,7 +1,40 @@
 #!/bin/bash
 set -e
 
-# ── Early exit if no GHA workflows ──────────────────────────────────────────
+# Same lookup as collectors/repo-boilerplate/codeowners.sh: git, else the
+# nearest .git entry (a file in the hub's per-snippet worktrees).
+find_repo_root() {
+    local root dir
+    root="$(git rev-parse --show-toplevel 2>/dev/null || true)"
+    if [ -n "$root" ] && [ -d "$root" ]; then
+        printf '%s\n' "$root"
+        return 0
+    fi
+    dir="$(pwd -P)"
+    while [ "$dir" != "/" ]; do
+        if [ -e "$dir/.git" ]; then
+            printf '%s\n' "$dir"
+            return 0
+        fi
+        dir="$(dirname "$dir")"
+    done
+    return 1
+}
+
+# ── Locate the workflows ────────────────────────────────────────────────────
+# GitHub only runs workflows from the repository root. A monorepo subdirectory
+# component runs from <repo>/<subdir> with the whole repo checked out, so read
+# the root's; a .github/workflows inside the subdirectory never runs.
+COMPONENT_DIR="$(pwd -P)"
+REPO_ROOT="$(find_repo_root || true)"
+if [ -n "$REPO_ROOT" ] && [ "$REPO_ROOT" != "$COMPONENT_DIR" ]; then
+    if [ -d ".github/workflows" ]; then
+        echo "Ignoring ${COMPONENT_DIR#"$REPO_ROOT"/}/.github/workflows/: GitHub only runs the repository root's." >&2
+    fi
+    echo "Reading the repository root's .github/workflows/ ($REPO_ROOT)." >&2
+    cd "$REPO_ROOT"
+fi
+
 if [ ! -d ".github/workflows" ]; then
     echo "No .github/workflows/ directory found" >&2
     exit 0
@@ -27,8 +60,9 @@ classify_action() {
     local uses="$1"
     local name ref pinning party
 
-    # Docker or local actions — skip
-    if [[ "$uses" == docker://* ]] || [[ "$uses" == ./* ]] || [[ "$uses" == ../* ]]; then
+    # Docker or local actions — skip. A same-repository $/ action always runs at
+    # the workflow's own commit.
+    if [[ "$uses" == docker://* ]] || [[ "$uses" == ./* ]] || [[ "$uses" == ../* ]] || [[ "$uses" == '$/'* ]]; then
         return
     fi
 
@@ -154,46 +188,68 @@ while IFS= read -r file; do
         }' >> "$WORKFLOWS_FILE"
 done <<< "$WORKFLOW_FILES"
 
-# ── Run actionlint ──────────────────────────────────────────────────────────
-LINT_ERRORS="[]"
-ERROR_COUNT=0
-WARNING_COUNT=0
+# ── Read the workflow lockfile ──────────────────────────────────────────────
+# `gh actions-lock` records the commit every action a workflow uses resolves
+# to, and the runner enforces it, so an action it locks by tag is as fixed as
+# a SHA pin. Recorded as written; an unreadable lockfile is left out.
+LOCKFILE=".github/workflows/actions.lock"
+LOCK_JSON_FILE="/tmp/gha-lockfile.json"
+: > "$LOCK_JSON_FILE"
+if [ -f "$LOCKFILE" ]; then
+    yq -p yaml -o json '.' "$LOCKFILE" 2>/tmp/gha-lockfile.err \
+        | jq -c --arg path "$LOCKFILE" 'select(type == "object")
+            | {path: $path, version, workflows, dependencies}
+            | with_entries(select(.value != null))' > "$LOCK_JSON_FILE" 2>>/tmp/gha-lockfile.err \
+        || : > "$LOCK_JSON_FILE"
+    if [ ! -s "$LOCK_JSON_FILE" ]; then
+        echo "Could not read $LOCKFILE, not recording it: $(head -c 500 /tmp/gha-lockfile.err)" >&2
+    fi
+fi
 
+# ── Run actionlint ──────────────────────────────────────────────────────────
+# .ci.lint is only written when actionlint actually ran, so a zero error_count
+# always means clean to ci.lint-clean.
+LINT_ERRORS=""
 if command -v actionlint &>/dev/null; then
     ACTIONLINT_VERSION=$(actionlint --version 2>/dev/null | head -1 || echo "unknown")
 
-    # actionlint -format outputs one JSON per error, exits 1 if errors found
-    LINT_RAW=$(actionlint -format '{{json .}}' 2>&1 || true)
+    # Lint exactly the files parsed above, which also skips actionlint's own
+    # project detection. stdout is one JSON array of findings; exit 1 means
+    # findings, 2 and up means actionlint itself failed.
+    mapfile -t WORKFLOW_ARGS <<< "$WORKFLOW_FILES"
+    LINT_STATUS=0
+    LINT_RAW=$(actionlint -format '{{json .}}' "${WORKFLOW_ARGS[@]}" 2>/tmp/gha-actionlint.err) || LINT_STATUS=$?
 
-    if [ -n "$LINT_RAW" ]; then
-        LINT_ERRORS=$(echo "$LINT_RAW" | jq -s '[.[] | {
+    if [ "$LINT_STATUS" -le 1 ]; then
+        LINT_ERRORS=$(printf '%s' "$LINT_RAW" | jq -e '[.[] | {
             file: .filepath,
             line: .line,
             column: .column,
             message: .message,
             rule: .kind
-        }]' 2>/dev/null || echo '[]')
-        ERROR_COUNT=$(echo "$LINT_ERRORS" | jq 'length')
+        }]' 2>/dev/null) || LINT_ERRORS=""
+    fi
+    if [ -z "$LINT_ERRORS" ]; then
+        echo "actionlint failed (exit $LINT_STATUS), not recording lint results: $(head -c 500 /tmp/gha-actionlint.err)" >&2
     fi
 else
-    ACTIONLINT_VERSION="not-installed"
     echo "actionlint not found, skipping lint" >&2
 fi
 
 # ── Write normalized .ci.lint ───────────────────────────────────────────────
 # $LINT_ERRORS grows with the number of actionlint findings, so it goes on
 # stdin; only the scalars stay on argv.
-printf '%s' "$LINT_ERRORS" | jq \
-    --argjson error_count "$ERROR_COUNT" \
-    --argjson warning_count "$WARNING_COUNT" \
-    --arg tool "actionlint" \
-    --arg version "$ACTIONLINT_VERSION" \
-    '{
-        source: {tool: $tool, version: $version, integration: "code"},
-        errors: .,
-        error_count: $error_count,
-        warning_count: $warning_count
-    }' | lunar collect -j ".ci.lint" -
+if [ -n "$LINT_ERRORS" ]; then
+    printf '%s' "$LINT_ERRORS" | jq \
+        --arg tool "actionlint" \
+        --arg version "$ACTIONLINT_VERSION" \
+        '{
+            source: {tool: $tool, version: $version, integration: "code"},
+            errors: .,
+            error_count: length,
+            warning_count: 0
+        }' | lunar collect -j ".ci.lint" -
+fi
 
 # ── Write normalized .ci.dependencies ───────────────────────────────────────
 # -s slurps the dependency stream into an array; the counts are derived from it
@@ -212,7 +268,8 @@ jq -s '. as $items | {
     }' "$ALL_DEPS_FILE" | lunar collect -j ".ci.dependencies" -
 
 # ── Write native .ci.native.github_actions ──────────────────────────────────
-jq -s '{
+jq -s --slurpfile lock "$LOCK_JSON_FILE" '{
         source: {tool: "github-actions", version: "0.1.0", integration: "code"},
         workflows: .
-    }' "$WORKFLOWS_FILE" | lunar collect -j ".ci.native.github_actions" -
+    } + (if ($lock | length) > 0 then {lockfile: $lock[0]} else {} end)' \
+    "$WORKFLOWS_FILE" | lunar collect -j ".ci.native.github_actions" -

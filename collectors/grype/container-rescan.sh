@@ -6,7 +6,7 @@ set -eo pipefail
 #
 # Shared by two sub-collectors: the on-push `container-scan` (after-json hook)
 # and the scheduled `container-rescan` (cron). Both run in the Grype collector
-# image (baked-in DB), no code clone. The images are resolved from the docker
+# image, no code clone. The images are resolved from the docker
 # collector's pushed-image record (.containers.native.docker.cicd.cmds[]) via
 # `lunar component get-json`, or pinned with the `container_image` input. Only
 # source.integration differs between the two.
@@ -40,30 +40,29 @@ else
   # Derive the images from what the component actually PUSHED, not just what it
   # built. The docker collector records every CI docker command in
   # .containers.native.docker.cicd.cmds[]; we take every one that shipped an
-  # image — a `docker push <ref>`, or a build with `--push` (`docker build
-  # --push` / `docker buildx build --push -t <ref>`) — in push order, the same
+  # image — a `docker push <ref>` / `docker image push <ref>`, or a build with
+  # `--push` / `--push=true` or a registry `--output` (`type=registry`, or
+  # `push=true` with the ref from `-t` or `name=`) — in push order, the same
   # ref pushed twice counting once. .containers.builds[] is "what was built"
   # (test/dry-run builds that never shipped land there too, and a push in a
   # separate job isn't reflected), so it's the wrong source for "what shipped".
   # (Per Fry review on #221.)
   #
-  # In PR context, pin the lookup to the commit being scanned. get-json does not
-  # default these from the environment: with neither flag it resolves the
-  # default-branch snapshot (`WHERE pr IS NULL`), so on a PR it returns main's
-  # Component JSON — a different commit, whose docker record does not carry this
-  # PR's pushed images — and the scan below skips. --git-sha alongside --pr
-  # narrows to the exact commit instead of the PR's latest, so the results
-  # describe the images this commit actually shipped.
+  # Pin the lookup to the commit being scanned. get-json does not default these
+  # from the environment: with neither flag it resolves the default branch's
+  # LATEST snapshot (`WHERE pr IS NULL`) — a different commit on a PR, and on main
+  # once main has moved on (say, a [skip ci] bot commit seconds after the push).
+  # That commit's docker record lacks this commit's pushed images, so the scan
+  # below skips. --pr narrows to the PR; --git-sha to the exact commit.
   #
-  # Only in PR context. On the default branch — the cron `container-rescan`, and
-  # an after-json run on a push to main — the unpinned default-branch lookup is
-  # already the right one, so it is left untouched. It is also the more robust
-  # one there: the cron's head_sha is the latest *ingested* main commit, which
-  # may not have been collected yet, and pinning to it would resolve nothing and
-  # silently stop the re-scan.
+  # The on-push (after-json) leg is pinned on every branch: its wave fires for one
+  # (component, sha). The cron `container-rescan` is pinned only on a PR — on the
+  # default branch its head_sha is the latest *ingested* main commit, which may
+  # not have been collected yet, so pinning would resolve nothing and silently
+  # stop the re-scan.
   json_args=()
-  if [ -n "${LUNAR_COMPONENT_PR:-}" ]; then
-    json_args=(--pr "$LUNAR_COMPONENT_PR")
+  [ -n "${LUNAR_COMPONENT_PR:-}" ] && json_args=(--pr "$LUNAR_COMPONENT_PR")
+  if [ -n "${LUNAR_COMPONENT_PR:-}" ] || [ "$INTEGRATION" = "after-json" ]; then
     [ -n "${LUNAR_COMPONENT_GIT_SHA:-}" ] && json_args+=(--git-sha "$LUNAR_COMPONENT_GIT_SHA")
   fi
 
@@ -71,14 +70,27 @@ else
   # once. Reads a Component JSON blob on stdin.
   pushed_image_refs() {
     jq -r '
+      def tag_ref($t):
+        [ range(0; ($t | length)) as $i | select($t[$i] == "-t" or $t[$i] == "--tag") | $t[$i+1] ] | first // "";
+      # buildx --output/-o values, each split into its comma-separated keys.
+      def outputs($t):
+        [ range(0; ($t | length)) as $i
+          | if ($t[$i] == "-o" or $t[$i] == "--output") then $t[$i+1]
+            elif ($t[$i] | startswith("--output=")) then ($t[$i] | ltrimstr("--output="))
+            else empty end
+          | select(. != null) | split(",") ];
       def ref_if_pushed:
         (split(" ") | map(select(. != ""))) as $t
-        | (($t[1:] | map(select(startswith("-") | not)) | first) // "") as $sub
-        | if $sub == "push"
+        | ($t[1:] | map(select(startswith("-") | not))) as $w
+        | if $w[0] == "push" or ($w[0] == "image" and $w[1] == "push")
           then ((($t | index("push")) // -1) as $pi
                 | if $pi < 0 then "" else ($t[($pi+1):] | map(select(startswith("-") | not)) | first // "") end)
-          elif ($t | any(. == "--push"))
-          then ([ range(0; ($t | length)) as $i | select($t[$i] == "-t" or $t[$i] == "--tag") | $t[$i+1] ] | first // "")
+          elif ($t | any(. == "--push" or . == "--push=true"))
+          then tag_ref($t)
+          elif (outputs($t) | any(index("type=registry") != null or index("push=true") != null))
+          then (tag_ref($t) as $r
+                | if $r != "" then $r
+                  else (outputs($t) | map(.[] | select(startswith("name=")) | ltrimstr("name=")) | first // "") end)
           else "" end;
       (.containers.native.docker.cicd.cmds // [])
       | map((.cmd // "") | ref_if_pushed)
@@ -88,14 +100,14 @@ else
     '
   }
 
-  # The read races the record that dispatched this run, so it is RETRIED.
+  # On Hubs before 4.9.0 the read races the record that dispatched this run, so
+  # it is RETRIED.
   #
   # The after-json wave fires off the LIVE hub.merged_collection_blobs row the
-  # instant the push record lands, but `lunar component get-json` resolves
-  # through public.components[_latest] -> mat.component_json — a copy the Hub's
-  # mat workers drain asynchronously. So this collector can be dispatched by a
-  # record it cannot yet read, and sha-pinning does not help: a pinned read goes
-  # through the same mat copy.
+  # instant the push record lands. Hub 4.9.0+ serves a --git-sha read from that
+  # row. Older Hubs resolve even a pinned read through public.components ->
+  # mat.component_json, a copy their mat workers drain asynchronously, so this
+  # collector can be dispatched by a record it cannot yet read.
   #
   # Measured on an internal Hub, 12 days, 452 container-scan waves on one
   # component: 66 shas had a push record that landed BEFORE the run started and
@@ -249,10 +261,25 @@ if [ -n "$REG_USER" ] && [ -n "${LUNAR_SECRET_REGISTRY_PASSWORD:-}" ]; then
   export GRYPE_REGISTRY_AUTH_PASSWORD="$LUNAR_SECRET_REGISTRY_PASSWORD"
 fi
 
-# Scan against the DB baked into the image (same default as auto.sh).
-export GRYPE_DB_CACHE_DIR="${GRYPE_DB_CACHE_DIR:-/opt/grype/db}"
+# Vulnerability DB, per the `db_auto_update` input (same as auto.sh). Off: scan
+# against the DB baked into the image. On: download the current DB once, then
+# scan every image against it. A failed download fails the run instead of
+# falling back to the baked DB, since a stale scan reads as clean.
+if [ "${LUNAR_VAR_DB_AUTO_UPDATE:-false}" = "true" ]; then
+  export GRYPE_DB_CACHE_DIR=/var/tmp/lunar-grype-db
+  for attempt in 1 2 3; do
+    grype db update >&2 && break
+    if [ "$attempt" -eq 3 ]; then
+      echo "Could not download the Grype vulnerability DB (db_auto_update=true) — not scanning against the stale image-baked DB" >&2
+      exit 1
+    fi
+    sleep $((attempt * ${LUNAR_CONTAINER_SCAN_TEST_BACKOFF_STEP:-10}))
+  done
+else
+  export GRYPE_DB_CACHE_DIR="${GRYPE_DB_CACHE_DIR:-/opt/grype/db}"
+  export GRYPE_DB_VALIDATE_AGE=false
+fi
 export GRYPE_DB_AUTO_UPDATE=false
-export GRYPE_DB_VALIDATE_AGE=false
 export GOGC=40
 
 # --- 3. Scan each image, normalizing as we go ---
@@ -287,6 +314,19 @@ for IMAGE_REF in "${IMAGE_REFS[@]}"; do
   jq -c --arg image "$IMAGE_REF" '
     def matches: (.matches // []);
     def sev: (.vulnerability.severity // "Unknown") | ascii_downcase;
+    # Other ids for the same advisory (grype keys a GitHub advisory by GHSA, with the CVE
+    # here), so an exemption written against either id matches. Absent when none.
+    def aliases: ([.relatedVulnerabilities[]?.id | strings] - [.vulnerability.id] | unique)
+      | if length > 0 then {aliases: .} else {} end;
+    # Fix-availability dates as grype reports them, unparsed. Absent when none.
+    def fix_dates: [.vulnerability.fix.available[]? | {version, date, kind} | with_entries(select(.value != null))]
+      | if length > 0 then {fix_dates: .} else {} end;
+    # Related ids too: a GHSA-keyed match carries the NVD score of its CVE there. Distro records repeat
+    # the NVD score, so exact duplicates are dropped. Absent when none.
+    def cvss_of($id): .cvss[]? | {id: $id, source, type, version, score: .metrics.baseScore} | del((.source, .type) | nulls);
+    def cvss: [(.vulnerability | cvss_of(.id)), (.relatedVulnerabilities[]? | cvss_of(.id))]
+      | reduce .[] as $e ([]; if index([$e]) == null then . + [$e] else . end)
+      | if length > 0 then {cvss: .} else {} end;
     # Registry digest of what was scanned — the recorded ref is usually a
     # floating tag. repoDigests only: manifestDigest is the platform manifest,
     # not the index digest a registry promotes. Unresolvable stays absent.
@@ -315,7 +355,7 @@ for IMAGE_REF in "${IMAGE_REFS[@]}"; do
         fix_version: ((.vulnerability.fix.versions // [])[0] // null),
         fixable:     (.vulnerability.fix.state == "fixed"),
         image:       $image
-      }],
+      } + aliases + fix_dates + cvss],
       summary: {
         has_critical: ([matches[] | select(sev == "critical")] | length > 0),
         has_high:     ([matches[] | select(sev == "high")]     | length > 0),

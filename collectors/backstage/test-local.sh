@@ -9,6 +9,8 @@
 #      This is the path the alpine CI unit tests can't reach (no yq there).
 #   2. The optional referential-integrity feature.
 #   3. Monorepo subdirectory components reading a shared ancestor file.
+#   4. catalog_api_fallback, with no catalog file and with one that holds
+#      only a Location.
 #
 # The mock curl returns an HTTP status keyed off the requested entity name:
 #   typo*  -> 404 (definitive miss)      five -> 502 (transient 5xx)
@@ -74,24 +76,54 @@ url="${@: -1}"
 # above, and is then resolved through the same mock:
 #   *-nodomain -> System belonging to no domain (no spec.domain at all)
 #   dangling*  -> spec.domain: typo-domain, which resolves 404 -> exists:false
+#   flaky*     -> spec.domain: five, which answers 502 -> error
 #   else       -> spec.domain: payments, which resolves 200 -> exists:true
 # `namespace` is echoed back from the request so a cross-namespace hop (a bare
 # spec.domain on a System in another namespace) can be asserted.
+#   annotated* -> spec.domain: annotated-domain
+# annotated* entities also carry an annotation naming their own kind, so a test
+# can tell which entity's annotations landed where.
 mock_entity() {
-  local kind="$1" ns="$2" ename="$3" dom=""
+  local kind="$1" ns="$2" ename="$3" dom="" ann=""
+  # withsys* -> a full Component as the catalog API returns it, for the
+  # catalog_api_fallback tests: annotations, a spec.system to hop through,
+  # and the relations/status that the collector must drop.
+  if [ "$kind" = "component" ]; then
+    case "$ename" in
+      withsys*)
+        printf '{"apiVersion":"backstage.io/v1alpha1","kind":"Component","metadata":{"name":"%s","namespace":"%s","annotations":{"backstage.io/view-url":"https://git.example.com/catalog/%s.yaml","pagerduty.com/service-id":"PFB0001"}},"spec":{"type":"service","owner":"team-fb","lifecycle":"production","system":"annotated-sys"},"relations":[{"type":"ownedBy","targetRef":"group:default/team-fb"}],"status":{"items":[]}}' \
+          "$ename" "$ns" "$ename"
+        return ;;
+      # child* -> defined in services/<name>/ of github.com/acme/shop, the repo
+      # the Location-only tests run in; rootsrc* -> sourced from its root.
+      child*)
+        printf '{"apiVersion":"backstage.io/v1alpha1","kind":"Component","metadata":{"name":"%s","namespace":"%s","annotations":{"backstage.io/source-location":"url:https://github.com/acme/shop/tree/main/services/%s/"}},"spec":{"type":"service","owner":"team-child"}}' \
+          "$ename" "$ns" "$ename"
+        return ;;
+      rootsrc*)
+        printf '{"apiVersion":"backstage.io/v1alpha1","kind":"Component","metadata":{"name":"%s","namespace":"%s","annotations":{"backstage.io/source-location":"url:https://github.com/acme/shop/"}},"spec":{"type":"service","owner":"team-root"}}' \
+          "$ename" "$ns"
+        return ;;
+    esac
+  fi
   if [ "$kind" = "system" ]; then
     case "$ename" in
       *-nodomain) dom="" ;;
       dangling*)  dom="typo-domain" ;;
+      flaky*)     dom="five" ;;
+      annotated*) dom="annotated-domain" ;;
       *)          dom="payments" ;;
     esac
   fi
+  case "$ename" in
+    annotated*) ann=",\"annotations\":{\"test/kind\":\"$kind\"}" ;;
+  esac
   if [ -n "$dom" ]; then
-    printf '{"kind":"%s","metadata":{"name":"%s","namespace":"%s"},"spec":{"domain":"%s"}}' \
-      "$kind" "$ename" "$ns" "$dom"
+    printf '{"kind":"%s","metadata":{"name":"%s","namespace":"%s"%s},"spec":{"domain":"%s"}}' \
+      "$kind" "$ename" "$ns" "$ann" "$dom"
   else
-    printf '{"kind":"%s","metadata":{"name":"%s","namespace":"%s"},"spec":{}}' \
-      "$kind" "$ename" "$ns"
+    printf '{"kind":"%s","metadata":{"name":"%s","namespace":"%s"%s},"spec":{}}' \
+      "$kind" "$ename" "$ns" "$ann"
   fi
 }
 
@@ -135,6 +167,12 @@ name="${nsname#*/}"
 case "$name" in
   boom)  exit 7 ;;
   five)  printf '%s\n502' '{"message":"bad gateway"}'; exit 0 ;;
+  # by-name trusts the status, so this reads as exists:true — but the body
+  # isn't an entity, so nothing may be inferred from it.
+  login) printf '%s\n200' '<html><body>SSO login</body></html>'; exit 0 ;;
+  # Valid JSON that still isn't an entity: a gateway error object, and null.
+  gatewayerr) printf '%s\n200' '{"error":{"name":"NotFoundError"}}'; exit 0 ;;
+  nullbody) printf '%s\n200' 'null'; exit 0 ;;
   typo*) printf '%s\n404' '{}'; exit 0 ;;
   *)     printf '%s\n200' "$(mock_entity "$kind" "$ns" "$name")"; exit 0 ;;
 esac
@@ -263,7 +301,7 @@ echo "Backstage collector referential-integrity tests:"
 
 assert_eq "domain exists (200) + system miss (404)" \
   "$(run payments typo-platform http://fake:7007)" \
-  '{"checked":true,"domain":{"name":"payments","exists":true},"system":{"name":"typo-platform","exists":false}}'
+  '{"checked":true,"entity":{"kind":"Component","name":"demo","exists":true,"ref":"component:default/demo"},"domain":{"name":"payments","exists":true,"ref":"domain:default/payments"},"system":{"name":"typo-platform","exists":false}}'
 
 assert_eq "transient 5xx -> error marker, not exists" \
   "$(run '' five http://fake:7007 | jq -c '.system')" \
@@ -275,7 +313,7 @@ assert_eq "connection error -> error marker" \
 
 assert_eq "qualified ns/name ref keeps its own namespace" \
   "$(run prod/payments '' http://fake:7007 compns | jq -c '.domain')" \
-  '{"name":"prod/payments","exists":true}'
+  '{"name":"prod/payments","exists":true,"ref":"domain:prod/payments"}'
 
 assert_eq "unconfigured (no backstage_url) writes no .refs" \
   "$(run payments payment-platform '')" \
@@ -320,7 +358,7 @@ assert_eq "custom prefix is used verbatim" \
 SIGV4_ROOT=$(run_full "LUNAR_VAR_AUTH_MODE=sigv4 LUNAR_VAR_AWS_REGION=us-east-1 LUNAR_VAR_API_PATH_PREFIX= $STATIC_KEYS" \
   payments '' http://fake:7007 | jq -c '.refs.domain')
 assert_eq "sigv4 + root-mounted API resolves the ref" \
-  "$SIGV4_ROOT" '{"name":"payments","exists":true}'
+  "$SIGV4_ROOT" '{"name":"payments","exists":true,"ref":"domain:default/payments"}'
 assert_eq "sigv4 + root-mounted API signs the root path" \
   "$(grep -c 'http://fake:7007/catalog/entities/by-name/domain/default/payments' "$CURL_LOG")" '1'
 
@@ -333,9 +371,9 @@ echo "Backstage collector auth-mode (bearer / sigv4) tests:"
 : > "$CURL_LOG"
 BEARER_REFS=$(run_full "LUNAR_SECRET_BACKSTAGE_TOKEN=test-token" payments '' http://fake:7007 | jq -c '.refs.domain')
 assert_eq "bearer (default) still resolves refs" \
-  "$BEARER_REFS" '{"name":"payments","exists":true}'
-assert_eq "bearer sends the Authorization header" \
-  "$(grep -c 'Authorization: Bearer test-token' "$CURL_LOG")" '1'
+  "$BEARER_REFS" '{"name":"payments","exists":true,"ref":"domain:default/payments"}'
+assert_eq "bearer sends the Authorization header on every lookup" \
+  "$(grep -c 'Authorization: Bearer test-token' "$CURL_LOG")" '2'
 assert_eq "bearer sends NO sigv4 flags" \
   "$(grep -c 'aws-sigv4' "$CURL_LOG" || true)" '0'
 
@@ -346,9 +384,9 @@ SIGV4_REFS=$(run_full "LUNAR_VAR_AUTH_MODE=sigv4 LUNAR_VAR_AWS_REGION=us-east-1 
   payments typo-platform http://fake:7007 | jq -c '.refs')
 assert_eq "sigv4 resolves refs (200 exists / 404 miss) like bearer" \
   "$SIGV4_REFS" \
-  '{"checked":true,"domain":{"name":"payments","exists":true},"system":{"name":"typo-platform","exists":false}}'
+  '{"checked":true,"entity":{"kind":"Component","name":"demo","exists":true,"ref":"component:default/demo"},"domain":{"name":"payments","exists":true,"ref":"domain:default/payments"},"system":{"name":"typo-platform","exists":false}}'
 assert_eq "sigv4 passes the signing flags with the right scope" \
-  "$(grep -c -- '--aws-sigv4 aws:amz:us-east-1:execute-api' "$CURL_LOG")" '2'
+  "$(grep -c -- '--aws-sigv4 aws:amz:us-east-1:execute-api' "$CURL_LOG")" '3'
 assert_eq "sigv4 sends no Bearer header" \
   "$(grep -c 'Authorization: Bearer' "$CURL_LOG" || true)" '0'
 
@@ -357,14 +395,14 @@ assert_eq "sigv4 sends no Bearer header" \
 run_full "LUNAR_VAR_AUTH_MODE=sigv4 LUNAR_VAR_AWS_REGION=eu-west-2 LUNAR_VAR_AWS_SERVICE=lambda $STATIC_KEYS" \
   payments '' http://fake:7007 >/dev/null
 assert_eq "aws_service override reaches the signature scope" \
-  "$(grep -c -- '--aws-sigv4 aws:amz:eu-west-2:lambda' "$CURL_LOG")" '1'
+  "$(grep -c -- '--aws-sigv4 aws:amz:eu-west-2:lambda' "$CURL_LOG")" '2'
 
 # Temporary credentials must also send the session-token header.
 : > "$CURL_LOG"
 run_full "LUNAR_VAR_AUTH_MODE=sigv4 LUNAR_VAR_AWS_REGION=us-east-1 $STATIC_KEYS LUNAR_SECRET_AWS_SESSION_TOKEN=tmptok" \
   payments '' http://fake:7007 >/dev/null
 assert_eq "static session token is sent as x-amz-security-token" \
-  "$(grep -c 'x-amz-security-token: tmptok' "$CURL_LOG")" '1'
+  "$(grep -c 'x-amz-security-token: tmptok' "$CURL_LOG")" '2'
 
 # IRSA (chain step 1) wins over the static keys and self-refreshes.
 : > "$CURL_LOG"
@@ -372,9 +410,9 @@ echo "mock-web-identity-token" > "$TEST_DIR/wit"
 run_full "LUNAR_VAR_AUTH_MODE=sigv4 LUNAR_VAR_AWS_REGION=us-east-1 $STATIC_KEYS MOCK_STS=1 AWS_ROLE_ARN=arn:aws:iam::123456789012:role/r AWS_WEB_IDENTITY_TOKEN_FILE=$TEST_DIR/wit" \
   payments '' http://fake:7007 >/dev/null
 assert_eq "IRSA web-identity creds take precedence over static keys" \
-  "$(grep -c -- '--user ASIAMOCKKEY:mocksecret' "$CURL_LOG")" '1'
+  "$(grep -c -- '--user ASIAMOCKKEY:mocksecret' "$CURL_LOG")" '2'
 assert_eq "IRSA session token is sent" \
-  "$(grep -c 'x-amz-security-token: mocksessiontoken' "$CURL_LOG")" '1'
+  "$(grep -c 'x-amz-security-token: mocksessiontoken' "$CURL_LOG")" '2'
 
 echo "Backstage collector aws_assume_role_arns (sts:AssumeRole hop) tests:"
 
@@ -393,7 +431,7 @@ assert_eq "no aws_assume_role_arns -> no sts:AssumeRole call" \
 assert_eq "an assumed role resolves refs (200 exists / 404 miss)" \
   "$(run_full "LUNAR_VAR_AUTH_MODE=sigv4 LUNAR_VAR_AWS_REGION=us-west-2 $STATIC_KEYS LUNAR_VAR_AWS_ASSUME_ROLE_ARNS=$OK_ROLE" \
      payments typo-platform http://fake:7007 | jq -c '.refs')" \
-  '{"checked":true,"domain":{"name":"payments","exists":true},"system":{"name":"typo-platform","exists":false}}'
+  '{"checked":true,"entity":{"kind":"Component","name":"demo","exists":true,"ref":"component:default/demo"},"domain":{"name":"payments","exists":true,"ref":"domain:default/payments"},"system":{"name":"typo-platform","exists":false}}'
 STS_CALL=$(grep -- 'Action=AssumeRole ' "$CURL_LOG" || true)
 assert_eq "exactly one sts:AssumeRole call" \
   "$(grep -c -- 'Action=AssumeRole ' "$CURL_LOG" || true)" '1'
@@ -405,8 +443,8 @@ assert_eq "AssumeRole names the role and the plugin's session" \
   "$(echo "$STS_CALL" | grep -c -- "RoleArn=$OK_ROLE --data-urlencode RoleSessionName=lunar-backstage-collector" || true)" '1'
 assert_eq "keys without a session token send no x-amz-security-token to STS" \
   "$(echo "$STS_CALL" | grep -c 'x-amz-security-token' || true)" '0'
-assert_eq "both lookups are signed with the assumed role's credentials" \
-  "$(grep -c -- "--aws-sigv4 aws:amz:us-west-2:execute-api $ASSUMED_SIG http://fake:7007/" "$CURL_LOG" || true)" '2'
+assert_eq "every lookup is signed with the assumed role's credentials" \
+  "$(grep -c -- "--aws-sigv4 aws:amz:us-west-2:execute-api $ASSUMED_SIG http://fake:7007/" "$CURL_LOG" || true)" '3'
 assert_eq "the chain's own keys never sign a lookup" \
   "$(grep 'fake:7007' "$CURL_LOG" | grep -c 'AKIATEST' || true)" '0'
 
@@ -416,8 +454,8 @@ run_full "LUNAR_VAR_AUTH_MODE=sigv4 LUNAR_VAR_AWS_REGION=us-east-1 MOCK_STS=1 AW
   payments '' http://fake:7007 >/dev/null 2>"$TEST_DIR/err"
 assert_eq "IRSA credentials sign the AssumeRole call, token included" \
   "$(grep -- 'Action=AssumeRole ' "$CURL_LOG" | grep -c -- '--user ASIAMOCKKEY:mocksecret -H x-amz-security-token: mocksessiontoken' || true)" '1'
-assert_eq "and the lookup is signed with the assumed role" \
-  "$(grep -c -- "$ASSUMED_SIG http://fake:7007/" "$CURL_LOG" || true)" '1'
+assert_eq "and the lookups are signed with the assumed role" \
+  "$(grep -c -- "$ASSUMED_SIG http://fake:7007/" "$CURL_LOG" || true)" '2'
 assert_eq "the auth log line shows both hops" \
   "$(grep -c 'credentials via irsa-web-identity+assume-role' "$TEST_DIR/err" || true)" '1'
 
@@ -441,8 +479,8 @@ assert_eq "a list tries each role in order until one is assumed" \
   "$(grep -c -- 'Action=AssumeRole ' "$CURL_LOG" || true)" '3'
 assert_eq "whitespace around list entries is ignored" \
   "$(grep -c -- "RoleArn=$OK_ROLE " "$CURL_LOG" || true)" '1'
-assert_eq "the lookup is signed with the role that was assumed" \
-  "$(grep -c -- "$ASSUMED_SIG http://fake:7007/" "$CURL_LOG" || true)" '1'
+assert_eq "the lookups are signed with the role that was assumed" \
+  "$(grep -c -- "$ASSUMED_SIG http://fake:7007/" "$CURL_LOG" || true)" '2'
 assert_eq "a refused role is logged by position and STS error code" \
   "$(grep -c 'aws_assume_role_arns role 1/3 not assumed (AccessDenied)' "$TEST_DIR/err" || true)" '1'
 assert_eq "an unreachable STS is logged with the curl exit code" \
@@ -456,7 +494,7 @@ LUNAR_VAR_AWS_ASSUME_ROLE_ARNS="$DENIED_ROLE
 $OK_ROLE" run_full "LUNAR_VAR_AUTH_MODE=sigv4 LUNAR_VAR_AWS_REGION=us-east-1 $STATIC_KEYS" \
   payments '' http://fake:7007 >/dev/null 2>&1
 assert_eq "a newline-separated list is split like a comma-separated one" \
-  "$(grep -c -- 'Action=AssumeRole ' "$CURL_LOG" || true) $(grep -c -- "$ASSUMED_SIG http://fake:7007/" "$CURL_LOG" || true)" '2 1'
+  "$(grep -c -- 'Action=AssumeRole ' "$CURL_LOG" || true) $(grep -c -- "$ASSUMED_SIG http://fake:7007/" "$CURL_LOG" || true)" '2 2'
 
 : > "$CURL_LOG"
 run_full "LUNAR_VAR_AUTH_MODE=sigv4 LUNAR_VAR_AWS_REGION=us-east-1 $STATIC_KEYS LUNAR_VAR_AWS_ASSUME_ROLE_ARNS=$OK_ROLE,$DENIED_ROLE" \
@@ -469,8 +507,8 @@ run_full "LUNAR_VAR_AUTH_MODE=sigv4 LUNAR_VAR_AWS_REGION=us-east-1 $STATIC_KEYS 
   payments '' http://fake:7007 >/dev/null
 assert_eq "a list of only separators is treated as unset" \
   "$(grep -c -- 'Action=AssumeRole ' "$CURL_LOG" || true)" '0'
-assert_eq "so the chain's own keys sign the lookup" \
-  "$(grep -c -- '--user AKIATEST:secret123 http://fake:7007/' "$CURL_LOG" || true)" '1'
+assert_eq "so the chain's own keys sign the lookups" \
+  "$(grep -c -- '--user AKIATEST:secret123 http://fake:7007/' "$CURL_LOG" || true)" '2'
 
 : > "$CURL_LOG"
 run_full "LUNAR_SECRET_BACKSTAGE_TOKEN=t LUNAR_VAR_AWS_ASSUME_ROLE_ARNS=$OK_ROLE" payments '' http://fake:7007 >/dev/null
@@ -497,7 +535,7 @@ BQ_REFS=$(run_full "LUNAR_SECRET_BACKSTAGE_TOKEN=t LUNAR_VAR_REF_LOOKUP=by-query
   payments typo-platform http://fake:7007 | jq -c '.refs')
 assert_eq "by-query resolves exists (non-empty .items) + miss (empty .items)" \
   "$BQ_REFS" \
-  '{"checked":true,"domain":{"name":"payments","exists":true},"system":{"name":"typo-platform","exists":false}}'
+  '{"checked":true,"entity":{"kind":"Component","name":"demo","exists":true,"ref":"component:default/demo"},"domain":{"name":"payments","exists":true,"ref":"domain:default/payments"},"system":{"name":"typo-platform","exists":false}}'
 assert_eq "by-query calls the by-query endpoint with the entity filter" \
   "$(grep -c 'http://fake:7007/api/catalog/entities/by-query?limit=1&filter=kind%3Ddomain%2Cmetadata.namespace%3Ddefault%2Cmetadata.name%3Dpayments' "$CURL_LOG")" '1'
 assert_eq "by-query filters on each reference's own kind" \
@@ -513,7 +551,7 @@ assert_eq "by-query sends no by-name request" \
 : > "$CURL_LOG"
 assert_eq "by-query keeps a qualified ref's own namespace" \
   "$(run_full "LUNAR_SECRET_BACKSTAGE_TOKEN=t LUNAR_VAR_REF_LOOKUP=by-query" prod/payments '' http://fake:7007 compns | jq -c '.refs.domain')" \
-  '{"name":"prod/payments","exists":true}'
+  '{"name":"prod/payments","exists":true,"ref":"domain:prod/payments"}'
 assert_eq "by-query puts that namespace in the filter, not the component's" \
   "$(grep -c 'metadata.namespace%3Dprod%2Cmetadata.name%3Dpayments' "$CURL_LOG")" '1'
 
@@ -552,11 +590,11 @@ assert_eq "by-query does not inject a second filter param" \
 assert_eq "by-query + sigv4 + root-mounted API resolves the ref" \
   "$(run_full "LUNAR_VAR_AUTH_MODE=sigv4 LUNAR_VAR_AWS_REGION=us-east-1 LUNAR_VAR_REF_LOOKUP=by-query LUNAR_VAR_API_PATH_PREFIX= $STATIC_KEYS" \
      payments '' http://fake:7007 | jq -c '.refs.domain')" \
-  '{"name":"payments","exists":true}'
+  '{"name":"payments","exists":true,"ref":"domain:default/payments"}'
 assert_eq "by-query + sigv4 signs the by-query URL at the root path" \
   "$(grep -c 'http://fake:7007/catalog/entities/by-query?limit=1&filter=kind%3Ddomain' "$CURL_LOG")" '1'
 assert_eq "by-query + sigv4 passes the signing flags" \
-  "$(grep -c -- '--aws-sigv4 aws:amz:us-east-1:execute-api' "$CURL_LOG")" '1'
+  "$(grep -c -- '--aws-sigv4 aws:amz:us-east-1:execute-api' "$CURL_LOG")" '2'
 assert_eq "by-query + sigv4 sends no Bearer header" \
   "$(grep -c 'Authorization: Bearer' "$CURL_LOG" || true)" '0'
 
@@ -622,7 +660,7 @@ assert_eq "invalid ref_lookup makes no Backstage request" \
 : > "$CURL_LOG"
 run_full "LUNAR_VAR_AUTH_MODE=sigv4 AWS_REGION=ap-south-1 $STATIC_KEYS" payments '' http://fake:7007 >/dev/null
 assert_eq "aws_region falls back to the AWS_REGION env var" \
-  "$(grep -c -- '--aws-sigv4 aws:amz:ap-south-1:execute-api' "$CURL_LOG")" '1'
+  "$(grep -c -- '--aws-sigv4 aws:amz:ap-south-1:execute-api' "$CURL_LOG")" '2'
 
 # Auth mode is irrelevant when the feature is off — still no network at all.
 : > "$CURL_LOG"
@@ -649,28 +687,50 @@ for mode in by-name by-query; do
     '{"name":"typo-domain","exists":false,"via_system":"dangling-system"}'
   assert_eq "[$mode] a dangling system domain leaves system-exists passing" \
     "$(echo "$DANGLING" | jq -c '.system.exists')" 'true'
+  assert_eq "[$mode] a system with a dangling domain still declares one" \
+    "$(echo "$DANGLING" | jq -c '.system.has_domain')" 'true'
   assert_eq "[$mode] the component declares no spec.domain, so .refs.domain stays absent" \
     "$(echo "$DANGLING" | jq -c 'has("domain")')" 'false'
 
-  # Healthy chain.
-  assert_eq "[$mode] healthy chain -> exists:true" \
-    "$(run_full "$MODE_ENV" '' payment-platform http://fake:7007 | jq -c '.refs.system_domain')" \
-    '{"name":"payments","exists":true,"via_system":"payment-platform"}'
+  # A failed lookup of that domain is an error, never a missing domain: the
+  # policy fails a missing one and skips an error.
+  assert_eq "[$mode] errored domain lookup -> error marker, not exists:false" \
+    "$(run_full "$MODE_ENV" '' flaky-system http://fake:7007 | jq -c '.refs.system_domain')" \
+    '{"name":"five","error":"HTTP 502","via_system":"flaky-system"}'
 
-  # A System that belongs to no domain is legitimate: no entry, no false fail.
+  # Healthy chain.
+  HEALTHY=$(run_full "$MODE_ENV" '' payment-platform http://fake:7007 | jq -c '.refs')
+  assert_eq "[$mode] healthy chain -> exists:true" \
+    "$(echo "$HEALTHY" | jq -c '.system_domain')" \
+    '{"name":"payments","exists":true,"ref":"domain:default/payments","via_system":"payment-platform"}'
+  assert_eq "[$mode] healthy chain -> has_domain:true" \
+    "$(echo "$HEALTHY" | jq -c '.system')" \
+    '{"name":"payment-platform","exists":true,"ref":"system:default/payment-platform","has_domain":true}'
+
+  # A System that belongs to no domain has nothing to resolve, so no
+  # system_domain entry — but it is recorded, for `system-domain-set`.
+  NODOMAIN=$(run_full "$MODE_ENV" '' team-nodomain http://fake:7007 | jq -c '.refs')
   assert_eq "[$mode] system belonging to no domain writes no system_domain" \
-    "$(run_full "$MODE_ENV" '' team-nodomain http://fake:7007 | jq -c 'has("system_domain")')" \
-    'false'
+    "$(echo "$NODOMAIN" | jq -c 'has("system_domain")')" 'false'
+  assert_eq "[$mode] system belonging to no domain -> has_domain:false" \
+    "$(echo "$NODOMAIN" | jq -c '.system')" \
+    '{"name":"team-nodomain","exists":true,"ref":"system:default/team-nodomain","has_domain":false}'
 
   # An unresolvable system has no entity to read a domain off, and the failure
   # is already `system-exists`'s to report — don't double-report it.
   assert_eq "[$mode] missing system writes no system_domain" \
     "$(run_full "$MODE_ENV" '' typo-system http://fake:7007 | jq -c '.refs | has("system_domain")')" \
     'false'
+  assert_eq "[$mode] missing system records no has_domain" \
+    "$(run_full "$MODE_ENV" '' typo-system http://fake:7007 | jq -c '.refs.system')" \
+    '{"name":"typo-system","exists":false}'
 
   # A transient failure resolving the system stops the hop too.
   assert_eq "[$mode] errored system lookup writes no system_domain" \
     "$(run_full "$MODE_ENV" '' five http://fake:7007 | jq -c '.refs | has("system_domain")')" \
+    'false'
+  assert_eq "[$mode] errored system lookup records no has_domain" \
+    "$(run_full "$MODE_ENV" '' five http://fake:7007 | jq -c '.refs.system | has("has_domain")')" \
     'false'
 
   # A bare spec.domain on the System resolves against the SYSTEM's namespace,
@@ -683,6 +743,19 @@ for mode in by-name by-query; do
     "$(grep -c 'domain/comp-ns/' "$CURL_LOG" || true)" '0'
 done
 
+# A by-name 200 whose body isn't an entity (a gateway login page): the system
+# counts as found, but "belongs to no domain" must not be inferred from a body
+# that couldn't be read.
+assert_eq "an unreadable System body records no has_domain" \
+  "$(run_full "LUNAR_SECRET_BACKSTAGE_TOKEN=test-token" '' login http://fake:7007 | jq -c '.refs')" \
+  '{"checked":true,"entity":{"kind":"Component","name":"demo","exists":true,"ref":"component:default/demo"},"system":{"name":"login","exists":true}}'
+assert_eq "a JSON body that isn't an entity records no has_domain" \
+  "$(run_full "LUNAR_SECRET_BACKSTAGE_TOKEN=test-token" '' gatewayerr http://fake:7007 | jq -c '.refs')" \
+  '{"checked":true,"entity":{"kind":"Component","name":"demo","exists":true,"ref":"component:default/demo"},"system":{"name":"gatewayerr","exists":true}}'
+assert_eq "a null body records no has_domain" \
+  "$(run_full "LUNAR_SECRET_BACKSTAGE_TOKEN=test-token" '' nullbody http://fake:7007 | jq -c '.refs')" \
+  '{"checked":true,"entity":{"kind":"Component","name":"demo","exists":true,"ref":"component:default/demo"},"system":{"name":"nullbody","exists":true}}'
+
 # The transitive entry is additive: a `kind: System` catalog file still gets its
 # own `.refs.domain` from spec.domain, unchanged by any of the above.
 assert_eq "kind:System file still reports its own dangling spec.domain" \
@@ -693,10 +766,55 @@ metadata: {name: orphan-system}
 spec: {owner: team-demo, domain: typo-domain}
 EOF
 )" \
-  '{"checked":true,"domain":{"name":"typo-domain","exists":false}}'
+  '{"checked":true,"entity":{"kind":"System","name":"orphan-system","exists":true,"ref":"system:default/orphan-system"},"domain":{"name":"typo-domain","exists":false}}'
 
 # --- Monorepo: a subdirectory component reading a shared ancestor file -----
 echo
+echo "Live entity (refs.entity, ref, annotations) tests:"
+
+annotated_file() {
+  cat <<EOF
+apiVersion: backstage.io/v1alpha1
+kind: Component
+metadata:
+  name: ${1:-annotated-svc}
+  ${2:+namespace: $2}
+spec: {type: service, owner: team-demo, lifecycle: production, system: annotated-platform}
+EOF
+}
+
+for mode in by-name by-query; do
+  LIVE=$(annotated_file | LUNAR_VAR_REF_LOOKUP=$mode run_collect_url http://fake:7007 | jq -c '.refs')
+  assert_eq "[$mode] the component's own entity is looked up, with its annotations" \
+    "$(echo "$LIVE" | jq -c '.entity')" \
+    '{"kind":"Component","name":"annotated-svc","exists":true,"ref":"component:default/annotated-svc","annotations":{"test/kind":"component"}}'
+  assert_eq "[$mode] the System keeps its own annotations" \
+    "$(echo "$LIVE" | jq -c '.system | {ref, annotations}')" \
+    '{"ref":"system:default/annotated-platform","annotations":{"test/kind":"system"}}'
+  assert_eq "[$mode] the System's Domain keeps its own annotations" \
+    "$(echo "$LIVE" | jq -c '.system_domain | {ref, annotations, via_system}')" \
+    '{"ref":"domain:default/annotated-domain","annotations":{"test/kind":"domain"},"via_system":"annotated-platform"}'
+done
+
+: > "$CURL_LOG"
+assert_eq "the entity is looked up in its own namespace" \
+  "$(annotated_file annotated-svc ops | run_collect_url http://fake:7007 | jq -c '.refs.entity.ref')" \
+  '"component:ops/annotated-svc"'
+assert_eq "by its kind, namespace and name" \
+  "$(grep -c 'http://fake:7007/api/catalog/entities/by-name/component/ops/annotated-svc' "$CURL_LOG")" '1'
+
+assert_eq "an entity missing from the catalog is a miss" \
+  "$(annotated_file typo-svc | run_collect_url http://fake:7007 | jq -c '.refs.entity')" \
+  '{"kind":"Component","name":"typo-svc","exists":false}'
+assert_eq "a failed entity lookup records the error" \
+  "$(annotated_file five | run_collect_url http://fake:7007 | jq -c '.refs.entity')" \
+  '{"kind":"Component","name":"five","error":"HTTP 502"}'
+assert_eq "a setup error is recorded on the entity too" \
+  "$(annotated_file | LUNAR_VAR_AUTH_MODE=oauth2 run_collect_url http://fake:7007 2>/dev/null | jq -c '.refs.entity')" \
+  '{"kind":"Component","name":"annotated-svc","error":"invalid auth_mode '"'"'oauth2'"'"' (expected '"'"'bearer'"'"' or '"'"'sigv4'"'"')"}'
+assert_eq "no backstage_url: no lookup, no .refs" \
+  "$(annotated_file | run_collect | jq -c '.refs')" 'null'
+
 echo "Monorepo ancestor catalog file tests:"
 
 # $MONO is a repo root holding the shared fixture. Its `.git` is a file whose
@@ -851,7 +969,7 @@ assert_eq "an unparseable shared file is reported with its path" \
 make_mono
 assert_eq "refs resolve from the selected entity's spec" \
   "$(run_mono services/payments LUNAR_VAR_BACKSTAGE_URL=http://fake:7007 LUNAR_SECRET_BACKSTAGE_TOKEN=t | jq -c '.refs.system')" \
-  '{"name":"payment-platform","exists":true}'
+  '{"name":"payment-platform","exists":true,"ref":"system:default/payment-platform","has_domain":true}'
 
 # Real git resolves the root when it can (the hub's worktrees have git).
 if command -v git >/dev/null 2>&1; then
@@ -863,6 +981,257 @@ if command -v git >/dev/null 2>&1; then
 else
   echo "  skip: git not installed, rev-parse path not exercised"
 fi
+
+echo "catalog_api_fallback tests:"
+
+# run_fallback <meta-json> [KEY=VALUE ...] — main.sh in a directory with no
+# catalog file, catalog_api_fallback on and backstage_url set unless overridden.
+# Emits the collected object, or nothing when the collector wrote nothing.
+run_fallback() {
+  local meta="$1"
+  shift
+  local wd="$TEST_DIR/fb"
+  rm -rf "$wd"; mkdir -p "$wd"
+  : > "$CURL_LOG"
+  ( cd "$wd" \
+    && env PATH="$MOCK:$PATH" \
+       LUNAR_VAR_PATHS="catalog-info.yaml,catalog-info.yml" \
+       LUNAR_VAR_BACKSTAGE_URL="http://fake:7007" \
+       LUNAR_VAR_CATALOG_API_FALLBACK=true \
+       LUNAR_SECRET_BACKSTAGE_TOKEN=test-token \
+       LUNAR_COMPONENT_META="$meta" \
+       "$@" \
+       bash "$SCRIPT_DIR/main.sh" 2>"$TEST_DIR/fb.err" )
+}
+lookups() { grep -c '/catalog/entities/' "$CURL_LOG" || true; }
+REF='{"backstage/entity-ref":"component:default/withsys-app"}'
+
+assert_eq "off by default: a ref in meta is ignored, nothing written" \
+  "$(run_fallback "$REF" LUNAR_VAR_CATALOG_API_FALLBACK=)" ''
+assert_eq "off by default: no Backstage request" "$(lookups)" '0'
+assert_eq "no backstage/entity-ref meta: nothing written" \
+  "$(run_fallback '{"pagerduty/service-id":"P1"}')" ''
+assert_eq "no meta at all: nothing written" "$(run_fallback '')" ''
+assert_eq "no meta: no Backstage request" "$(lookups)" '0'
+assert_eq "a non-string ref is no ref" "$(run_fallback '{"backstage/entity-ref":{"name":"x"}}')" ''
+assert_eq "meta that isn't JSON is no ref" "$(run_fallback 'not json')" ''
+assert_eq "no backstage_url: nothing written" \
+  "$(run_fallback "$REF" LUNAR_VAR_BACKSTAGE_URL=)" ''
+assert_eq "no backstage_url: no request, and says why" \
+  "$(lookups) $(grep -c 'needs backstage_url' "$TEST_DIR/fb.err")" '0 1'
+
+OUT=$(run_fallback "$REF")
+assert_eq "a hit writes the entity, hoisted like a file's primary entity" \
+  "$(echo "$OUT" | jq -c '[.apiVersion, .kind, .metadata.name, .spec.owner, .spec.system]')" \
+  '["backstage.io/v1alpha1","Component","withsys-app","team-fb","annotated-sys"]'
+assert_eq "no file-only fields, and relations/status dropped" \
+  "$(echo "$OUT" | jq -c '[has("path"), has("valid"), has("errors"), has("entities"), has("relations"), has("status")]')" \
+  '[false,false,false,false,false,false]'
+assert_eq "refs.entity is the fetched entity, with ref and annotations" \
+  "$(echo "$OUT" | jq -c '.refs.entity | [.kind, .name, .exists, .ref, .annotations["pagerduty.com/service-id"]]')" \
+  '["Component","withsys-app",true,"component:default/withsys-app","PFB0001"]'
+assert_eq "the System and Domain hops run off the fetched spec" \
+  "$(echo "$OUT" | jq -c '[.refs.checked, .refs.system.exists, .refs.system_domain.name, .refs.system_domain.via_system]')" \
+  '[true,true,"annotated-domain","annotated-sys"]'
+assert_eq "one lookup for the entity, then the System and its Domain" "$(lookups)" '3'
+assert_eq "the entity lookup is by-name for its kind, namespace and name" \
+  "$(grep -c '/by-name/component/default/withsys-app' "$CURL_LOG")" '1'
+
+assert_eq "a bare name defaults to component in the default namespace" \
+  "$(run_fallback '{"backstage/entity-ref":"withsys-app"}' | jq -c '.refs.entity.ref')" '"component:default/withsys-app"'
+run_fallback '{"backstage/entity-ref":" Component:ns2/withsys-app "}' > /dev/null
+assert_eq "an explicit kind and namespace are used, kind lowercased, spaces trimmed" \
+  "$(grep -c '/by-name/component/ns2/withsys-app' "$CURL_LOG")" '1'
+
+BYQ=$(run_fallback "$REF" LUNAR_VAR_REF_LOOKUP=by-query)
+assert_eq "by-query writes the same shape as by-name" \
+  "$(echo "$BYQ" | jq -cS 'del(.refs)')" "$(echo "$OUT" | jq -cS 'del(.refs)')"
+assert_eq "by-query records the same refs" \
+  "$(echo "$BYQ" | jq -cS '.refs')" "$(echo "$OUT" | jq -cS '.refs')"
+assert_eq "by-query filters on the ref's kind, namespace and name" \
+  "$(grep -c 'filter=kind%3Dcomponent%2Cmetadata.namespace%3Ddefault%2Cmetadata.name%3Dwithsys-app' "$CURL_LOG")" '1'
+
+SIGV4_FB=(LUNAR_VAR_AUTH_MODE=sigv4 LUNAR_VAR_AWS_REGION=us-east-1 LUNAR_VAR_REF_LOOKUP=by-query
+  MOCK_STS=1 AWS_ROLE_ARN=arn:aws:iam::123456789012:role/r AWS_WEB_IDENTITY_TOKEN_FILE="$TEST_DIR/wit")
+assert_eq "by-query + SigV4 fetches the entity" \
+  "$(run_fallback "$REF" "${SIGV4_FB[@]}" | jq -c '.metadata.name')" '"withsys-app"'
+assert_eq "every fallback lookup is SigV4-signed" \
+  "$(grep '/catalog/entities/' "$CURL_LOG" | grep -c -- '--aws-sigv4 aws:amz:us-east-1:execute-api')" '3'
+assert_eq "an assumed role signs the fallback lookup too" \
+  "$(run_fallback "$REF" "${SIGV4_FB[@]}" LUNAR_VAR_AWS_ASSUME_ROLE_ARNS=arn:aws:iam::210987654321:role/ok-reader | jq -c '.metadata.name')" '"withsys-app"'
+
+for case in "by-name typo-app" "by-query typo-app" "by-name five" "by-name boom" "by-name login" \
+            "by-name gatewayerr" "by-name nullbody" "by-query five" "by-query login" "by-query noitems"; do
+  mode="${case% *}"; name="${case#* }"
+  assert_eq "$mode $name: nothing written" \
+    "$(run_fallback "{\"backstage/entity-ref\":\"$name\"}" LUNAR_VAR_REF_LOOKUP="$mode")" ''
+done
+run_fallback '{"backstage/entity-ref":"typo-app"}' > /dev/null
+assert_eq "a miss says the entity isn't in the catalog" \
+  "$(grep -c "Couldn't fetch typo-app from the Backstage catalog (not in the catalog)" "$TEST_DIR/fb.err")" '1'
+run_fallback '{"backstage/entity-ref":"five"}' > /dev/null
+assert_eq "a 5xx names the error" "$(grep -c '(HTTP 502); nothing collected' "$TEST_DIR/fb.err")" '1'
+assert_eq "sigv4 without a region: nothing written, and says why" \
+  "$(run_fallback "$REF" LUNAR_VAR_AUTH_MODE=sigv4 AWS_REGION= AWS_DEFAULT_REGION=) $(grep -c 'aws_region required for sigv4); nothing collected' "$TEST_DIR/fb.err")" ' 1'
+assert_eq "an invalid auth_mode: nothing written" \
+  "$(run_fallback "$REF" LUNAR_VAR_AUTH_MODE=oauth2)" ''
+assert_eq "by-query escapes a ref that tries to add a filter" \
+  "$(run_fallback '{"backstage/entity-ref":"x&filter=kind=system"}' LUNAR_VAR_REF_LOOKUP=by-query > /dev/null; grep -c 'metadata.name%3Dx%26filter%3Dkind%3Dsystem' "$CURL_LOG")" '1'
+
+FILE_OUT=$(cd "$TEST_DIR" && mkdir -p fbfile && cd fbfile && printf 'apiVersion: backstage.io/v1alpha1\nkind: Component\nmetadata:\n  name: from-file\nspec:\n  owner: team-file\n' > catalog-info.yaml \
+  && env PATH="$MOCK:$PATH" LUNAR_VAR_PATHS="catalog-info.yaml" LUNAR_VAR_BACKSTAGE_URL="http://fake:7007" \
+     LUNAR_VAR_CATALOG_API_FALLBACK=true LUNAR_COMPONENT_META="$REF" bash "$SCRIPT_DIR/main.sh" 2>/dev/null)
+assert_eq "a local file wins over the fallback" \
+  "$(echo "$FILE_OUT" | jq -c '[.path, .metadata.name, .refs.entity.name]')" '["catalog-info.yaml","from-file","from-file"]'
+
+make_mono
+assert_eq "a parent file with no entity for this directory falls back" \
+  "$(mono_main services/unlisted "${LOOKUP_ON[@]}" LUNAR_VAR_BACKSTAGE_URL=http://fake:7007 \
+     LUNAR_VAR_CATALOG_API_FALLBACK=true LUNAR_COMPONENT_META="$REF" 2>/dev/null | jq -c '[has("path"), .metadata.name]')" \
+  '[false,"withsys-app"]'
+assert_eq "a parent file that describes this directory wins" \
+  "$(mono_main services/payments "${LOOKUP_ON[@]}" LUNAR_VAR_BACKSTAGE_URL=http://fake:7007 \
+     LUNAR_VAR_CATALOG_API_FALLBACK=true LUNAR_COMPONENT_META="$REF" 2>/dev/null | jq -c '.path')" \
+  '"../../catalog-info.yaml"'
+
+assert_eq "the no-file fallback marks its entity as fetched" \
+  "$(run_fallback "$REF" | jq -c '.entity_source')" '"catalog-api"'
+
+echo "Location-only catalog file tests:"
+
+LOCREPO="$TEST_DIR/repos/shop"
+# loc_main <subdir> <catalog-info.yaml> <meta-json> [KEY=VALUE ...] — main.sh
+# from $LOCREPO/<subdir> (. for the root) with that catalog file, component id
+# github.com/acme/shop[/<subdir>], catalog_api_fallback on and backstage_url set
+# unless overridden. Emits the collected object.
+loc_main() {
+  local sub="$1" content="$2" meta="$3" id="github.com/acme/shop"
+  shift 3
+  rm -rf "$LOCREPO"
+  mkdir -p "$LOCREPO/$sub"
+  echo "gitdir: $TEST_DIR/no-such-gitdir" > "$LOCREPO/.git"
+  printf '%s\n' "$content" > "$LOCREPO/$sub/catalog-info.yaml"
+  [ "$sub" = . ] || id="$id/$sub"
+  : > "$CURL_LOG"
+  ( cd "$LOCREPO/$sub" \
+    && env PATH="$MOCK:$PATH" \
+       LUNAR_VAR_PATHS="catalog-info.yaml,catalog-info.yml" \
+       LUNAR_VAR_BACKSTAGE_URL="http://fake:7007" \
+       LUNAR_VAR_CATALOG_API_FALLBACK=true \
+       LUNAR_SECRET_BACKSTAGE_TOKEN=test-token \
+       LUNAR_COMPONENT_ID="$id" \
+       LUNAR_COMPONENT_META="$meta" \
+       "$@" \
+       bash "$SCRIPT_DIR/main.sh" 2>"$TEST_DIR/loc.err" )
+}
+FALLBACK_OFF=LUNAR_VAR_CATALOG_API_FALLBACK=
+
+LOCATION='apiVersion: backstage.io/v1alpha1
+kind: Location
+metadata:
+  name: shop-services
+spec:
+  targets:
+    - ./services/cart/catalog-info.yaml
+    - ./services/checkout/catalog-info.yaml'
+
+OUT=$(loc_main . "$LOCATION" "$REF")
+assert_eq "the ref's Component replaces the Location" \
+  "$(echo "$OUT" | jq -c '[.kind, .metadata.name, .spec.owner, .entity_source]')" \
+  '["Component","withsys-app","team-fb","catalog-api"]'
+assert_eq "the file's path, valid, errors and entities[] stay" \
+  "$(echo "$OUT" | jq -c '[.path, .valid, .errors, [.entities[].kind], has("relations")]')" \
+  '["catalog-info.yaml",true,[],["Location"],false]'
+assert_eq "refs.entity is the Component, and the hops run off its spec" \
+  "$(echo "$OUT" | jq -c '.refs | [.entity.ref, .entity.annotations["pagerduty.com/service-id"], .system.exists, .system_domain.via_system]')" \
+  '["component:default/withsys-app","PFB0001",true,"annotated-sys"]'
+assert_eq "the Location itself isn't looked up" "$(grep -c '/by-name/location/' "$CURL_LOG")" '0'
+assert_eq "and the log says why" \
+  "$(grep -c 'catalog-info.yaml holds only a Location; judging component:default/withsys-app' "$TEST_DIR/loc.err")" '1'
+assert_eq "by-query writes the same" \
+  "$(loc_main . "$LOCATION" "$REF" LUNAR_VAR_REF_LOOKUP=by-query | jq -cS .)" "$(echo "$OUT" | jq -cS .)"
+assert_eq "a Component sourced from the repo root is accepted" \
+  "$(loc_main . "$LOCATION" '{"backstage/entity-ref":"rootsrc-app"}' | jq -c '[.metadata.name, .spec.owner]')" \
+  '["rootsrc-app","team-root"]'
+NS_LOCATION="${LOCATION/name: shop-services/name: shop-services
+  namespace: platform}"
+loc_main . "$NS_LOCATION" '{"backstage/entity-ref":"withsys-app"}' > /dev/null
+assert_eq "a bare ref resolves in the default namespace, not the Location's" \
+  "$(grep -c '/by-name/component/default/withsys-app' "$CURL_LOG")" '1'
+
+BASE=$(loc_main . "$LOCATION" "$REF" "$FALLBACK_OFF")
+assert_eq "fallback off: the Location, as before" \
+  "$(echo "$BASE" | jq -c '[.kind, .refs.entity.name, has("entity_source")]')" '["Location","shop-services",false]'
+for case in "no ref|" \
+            "a ref the catalog doesn't have|{\"backstage/entity-ref\":\"typo-app\"}" \
+            "a ref to another kind|{\"backstage/entity-ref\":\"system:default/annotated-sys\"}" \
+            "a child below this component|{\"backstage/entity-ref\":\"child-cart\"}"; do
+  assert_eq "${case%%|*}: exactly the fallback-off output" \
+    "$(loc_main . "$LOCATION" "${case#*|}")" "$BASE"
+done
+# A lookup that couldn't finish keeps the Location too, and records why.
+for case in "a 5xx|five|HTTP 502" \
+            "a connection error|boom|request failed (curl exit 7)" \
+            "an unreadable body|login|unreadable response"; do
+  IFS='|' read -r label name err <<< "$case"
+  OUT=$(loc_main . "$LOCATION" "{\"backstage/entity-ref\":\"$name\"}")
+  assert_eq "$label: the fallback-off output plus refs.entity_ref" \
+    "$(echo "$OUT" | jq -c 'del(.refs.entity_ref)')" "$(echo "$BASE" | jq -c .)"
+  assert_eq "$label: refs.entity_ref names the ref and the error" \
+    "$(echo "$OUT" | jq -c '.refs.entity_ref')" "{\"name\":\"$name\",\"error\":\"$err\"}"
+done
+assert_eq "a setup error is recorded the same way" \
+  "$(loc_main . "$LOCATION" "$REF" LUNAR_VAR_AUTH_MODE=sigv4 AWS_REGION= AWS_DEFAULT_REGION= | jq -c '.refs.entity_ref')" \
+  '{"name":"component:default/withsys-app","error":"aws_region required for sigv4"}'
+assert_eq "a ref the catalog doesn't have records nothing" \
+  "$(loc_main . "$LOCATION" '{"backstage/entity-ref":"typo-app"}' | jq -c '.refs | has("entity_ref")')" 'false'
+assert_eq "no backstage_url: exactly the fallback-off output" \
+  "$(loc_main . "$LOCATION" "$REF" LUNAR_VAR_BACKSTAGE_URL=)" \
+  "$(loc_main . "$LOCATION" "$REF" LUNAR_VAR_BACKSTAGE_URL= "$FALLBACK_OFF")"
+loc_main . "$LOCATION" '{"backstage/entity-ref":"system:default/annotated-sys"}' > /dev/null
+assert_eq "a ref to another kind isn't looked up" "$(grep -c '/by-name/system/' "$CURL_LOG")" '0'
+loc_main . "$LOCATION" '{"backstage/entity-ref":"child-cart"}' > /dev/null
+assert_eq "a child says where it is defined" \
+  "$(grep -c 'child-cart is defined in services/child-cart, below this component' "$TEST_DIR/loc.err")" '1'
+assert_eq "in a subdirectory component, an entity below it is a child" \
+  "$(loc_main services "$LOCATION" '{"backstage/entity-ref":"child-cart"}' | jq -c '.kind')" '"Location"'
+assert_eq "and one beside it is not" \
+  "$(loc_main services/api "$LOCATION" '{"backstage/entity-ref":"child-cart"}' | jq -c '.metadata.name')" '"child-cart"'
+
+INVALID="${LOCATION/name: shop-services/name: shop-services
+  tags: [Not/Valid]}"
+assert_eq "an invalid Location: exactly the fallback-off output" \
+  "$(loc_main . "$INVALID" "$REF")" "$(loc_main . "$INVALID" "$REF" "$FALLBACK_OFF")"
+assert_eq "and no lookup of the ref" "$(grep -c '/by-name/component/' "$CURL_LOG")" '0'
+MALFORMED='kind: Location
+spec: [unclosed'
+assert_eq "malformed YAML: exactly the fallback-off output" \
+  "$(loc_main . "$MALFORMED" "$REF")" "$(loc_main . "$MALFORMED" "$REF" "$FALLBACK_OFF")"
+WITH_API="$LOCATION
+---
+apiVersion: backstage.io/v1alpha1
+kind: API
+metadata:
+  name: shop-api
+spec:
+  type: openapi"
+assert_eq "a Location next to another kind: exactly the fallback-off output" \
+  "$(loc_main . "$WITH_API" "$REF")" "$(loc_main . "$WITH_API" "$REF" "$FALLBACK_OFF")"
+WITH_COMPONENT="$LOCATION
+---
+apiVersion: backstage.io/v1alpha1
+kind: Component
+metadata:
+  name: shop-root
+spec:
+  owner: team-file"
+assert_eq "a Location next to a Component: the file's Component wins" \
+  "$(loc_main . "$WITH_COMPONENT" "$REF")" "$(loc_main . "$WITH_COMPONENT" "$REF" "$FALLBACK_OFF")"
+loc_main . "$WITH_COMPONENT" "$REF" > /dev/null
+assert_eq "and a ref that names something else is logged" \
+  "$(grep -c 'describes component:default/shop-root, but backstage/entity-ref is component:default/withsys-app; the file wins' "$TEST_DIR/loc.err")" '1'
+loc_main . "$WITH_COMPONENT" '{"backstage/entity-ref":"Component:Default/Shop-Root"}' > /dev/null
+assert_eq "but a ref that names the file's Component is not" "$(grep -c 'the file wins' "$TEST_DIR/loc.err")" '0'
 
 if [ "$FAILS" -eq 0 ]; then
   echo "All referential-integrity and auth-mode tests passed."

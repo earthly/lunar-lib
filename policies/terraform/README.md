@@ -23,15 +23,15 @@ The checks below are AWS resource security guardrails relevant to SOC 2 (tagged 
 
 | Policy | Description | Failure Meaning |
 |--------|-------------|-----------------|
-| `aws-alb-waf-enabled` | Public ALBs have a WAF web ACL associated | Internet-facing `aws_lb` with no `aws_wafv2_web_acl_association` |
+| `aws-alb-waf-enabled` | Public ALBs have a WAF web ACL associated | Internet-facing `aws_lb` with no `aws_wafv2_web_acl_association`, or an internet-facing AWS Load Balancer Controller Ingress group with no `alb.ingress.kubernetes.io/wafv2-acl-arn` annotation |
 | `aws-cloudtrail-multi-region` | CloudTrail is multi-region and ships to CloudWatch | No multi-region `aws_cloudtrail`, or no CloudWatch Logs group |
 | `aws-security-group-no-public-postgres` | No public ingress to PostgreSQL | A security group allows `0.0.0.0/0` to port 5432 |
 | `aws-security-group-no-public-ssh` | No public ingress to SSH | A security group allows `0.0.0.0/0` to port 22 |
 | `aws-eks-control-plane-logging` | EKS control-plane logging enabled | `aws_eks_cluster` missing required `enabled_cluster_log_types` |
-| `aws-elb-access-logging` | Load balancers log access requests | `aws_lb` / `aws_elb` without access logging enabled |
+| `aws-elb-access-logging` | Load balancers log access requests | Application or Classic Load Balancer without access logging enabled, including an AWS Load Balancer Controller Ingress group without `access_logs.s3.enabled=true` in `alb.ingress.kubernetes.io/load-balancer-attributes` (network and gateway load balancers are not evaluated) |
 | `aws-ebs-snapshot-encryption` | EBS snapshots encrypted at rest | `aws_ebs_snapshot` without `encrypted = true` |
-| `aws-ebs-volume-encryption` | EBS volumes encrypted at rest | `aws_ebs_volume` or block device without `encrypted = true` |
-| `aws-elb-https-only` | Load balancers enforce HTTPS/TLS | Plaintext HTTP listener without an HTTPS redirect |
+| `aws-ebs-volume-encryption` | EBS volumes encrypted at rest | `aws_ebs_volume` or block device without `encrypted = true`. An `aws_instance` with no `root_block_device`, or a `terraform-aws-modules/eks` node group with no encrypted `block_device_mappings`, fails unless `aws_ebs_encryption_by_default` is declared |
+| `aws-elb-https-only` | Load balancers enforce HTTPS/TLS | Plaintext HTTP listener without an HTTPS redirect, or a Classic Load Balancer listener that isn't HTTPS/SSL (TCP/UDP pass-through listeners are not evaluated) |
 | `aws-guardduty-enabled` | GuardDuty detector enabled | No `aws_guardduty_detector` with `enable = true` |
 | `aws-rds-cloudwatch-logging` | RDS exports logs to CloudWatch | RDS instance/cluster without `enabled_cloudwatch_logs_exports` |
 | `aws-s3-block-public-access` | S3 buckets block public access | Bucket without a full `aws_s3_bucket_public_access_block` |
@@ -74,6 +74,8 @@ The checks below are AWS resource security guardrails relevant to SOC 2 (tagged 
 - IAM checks cover permission policies (`aws_iam_policy`, role/user/group policies, `inline_policy`). Trust policies, and `aws_iam_policy` resources used as a permissions boundary, are not grants and are skipped. So are attached AWS-managed policies, whose documents aren't in the repository.
 - `allowed-resource-types` checks `resource` blocks only. Resources created inside a module that comes from outside the repository aren't visible to it.
 
+The load balancer checks also read Kubernetes Ingresses the AWS Load Balancer Controller manages (`kubernetes_ingress_v1` / `kubernetes_ingress`). Ingresses that share an `alb.ingress.kubernetes.io/group.name` are one ALB, and the scheme defaults to `internal`. Annotations written as `merge(local.<name>, {...})` are resolved against the module's `locals`; a value the policy can't resolve statically never fails a check.
+
 ## Required Data
 
 This policy reads from the following Component JSON paths:
@@ -92,12 +94,51 @@ Add to your `lunar-config.yml`:
 collectors:
   - uses: github://earthly/lunar-lib/collectors/terraform@main
     on: [infra]
+    include: [terraform]
 
 policies:
   - uses: github://earthly/lunar-lib/policies/terraform@main
     on: [infra]
     enforcement: report-pr
-    # include: [provider-versions-pinned, remote-backend]  # Only run specific checks
+    include:
+      - provider-versions-pinned
+      - module-versions-pinned
+      - remote-backend
+      - min-provider-versions
+      - aws-alb-waf-enabled
+      - aws-cloudtrail-multi-region
+      - aws-security-group-no-public-postgres
+      - aws-security-group-no-public-ssh
+      - aws-eks-control-plane-logging
+      - aws-elb-access-logging
+      - aws-ebs-snapshot-encryption
+      - aws-iam-role-permissions-boundary
+      - aws-imdsv2-required
+      - opentofu-state-encryption
+      - aws-ebs-volume-encryption
+      - aws-elb-https-only
+      - aws-guardduty-enabled
+      - aws-rds-cloudwatch-logging
+      - aws-s3-block-public-access
+      - aws-s3-access-logging
+      - aws-vpc-flow-logs
+      - aws-security-group-no-public-admin-ports
+      - aws-rds-encryption-at-rest
+      - aws-rds-not-publicly-accessible
+      - aws-rds-snapshot-encryption
+      - aws-s3-encryption-at-rest
+      - aws-s3-no-static-website
+      - aws-s3-no-public-acl
+      - aws-iam-password-min-length
+      - aws-iam-no-direct-user-policies
+      - aws-acm-cert-dns-validation
+      - aws-eks-private-endpoint
+      - aws-dynamodb-encryption
+      - aws-lambda-not-public
+      - aws-cloudtrail-log-file-validation
+      - aws-cloudtrail-kms-encryption
+      - aws-tls-policy-approved
+      - aws-stateful-backup-configured
     # with:
     #   required_backend_types: "s3,gcs,remote"  # Restrict allowed backend types
     #   min_provider_versions: '{"aws": "5.0", "random": "3.0"}'  # Enforce minimum versions
@@ -107,6 +148,48 @@ policies:
     #   object_lock_buckets: |
     #     *audit*             # glob on the resource name, bucket or bucket_prefix
 ```
+
+### S3 access-logging evaluation limits
+
+`aws-s3-access-logging` ignores bucket and logging resources with a literal
+`count = 0` or empty literal `for_each` map. A logging resource must declare a
+nonempty `target_bucket` to provide structural coverage for an active source.
+An unresolved bucket condition does not hide a definite result: missing logging
+still fails, and inline or unconditional logging provides structural coverage
+whenever the bucket exists. When coverage depends on a symbolic logging-instance
+condition, the check reports `SKIPPED` with an `UNVERIFIED` message if there are
+no definite failures. Known missing logging still fails even when another
+resource is unresolved.
+
+This is a source-HCL check, not a Terraform evaluator or proof of deployment.
+Making logging default does not resolve a conditional expression or account
+override for this check. Review evaluated plans and actual delivery separately.
+Terminal log destinations are not automatically exempted by name or by being
+another bucket's target. Configure an approved exception using
+`s3_terminal_log_destinations`, a JSON object mapping exact repository-relative
+`file:aws_s3_bucket.name` identities to approval reasons or references:
+
+```yaml
+with:
+  s3_terminal_log_destinations: >-
+    {"modules/bootstrap/access-logs.tf:aws_s3_bucket.access_logs": "ENG-2400: approved terminal S3 access-log destination"}
+```
+
+The default is `{}`. A matching bucket must be referenced by another source's
+separate or inline logging target in the same module. Wildcards, missing reasons
+and malformed configuration fail. Entries absent from a component are ignored,
+so a policy instance can cover multiple components. A renamed or moved bucket
+loses its exemption and is checked normally. Exception-dependent results are
+`SKIPPED` and name the selected identities; an exception never creates PASS or
+hides another bucket's failure. This exception affects only
+this check, not encryption, retention or public-access controls. Source logging
+is matched within its module; a similarly named resource elsewhere cannot
+provide coverage. Changing a declaration's path or name requires exception review.
+
+This source-level exception does not identify a deployed account or prove
+delivery. Retain deployment/control evidence separately. Conditional source
+logging still reports `SKIPPED` / `UNVERIFIED`; the exception does not turn it
+into a passing deployment check.
 
 ## Examples
 

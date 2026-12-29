@@ -93,6 +93,14 @@ inputs:
       sub-collector, so this bounds what a description full of key-shaped
       tokens can cost.
     default: "5"
+  ticket_path:
+    description: |
+      Where the ticket is recorded, as a path under .vcs.pr. To record a second
+      reference next to the delivery ticket, such as an architecture-review
+      submission, import the collector again under its own `name`, with a
+      `ticket_pattern` for that reference and a path of its own (e.g.
+      .vcs.pr.architecture_review).
+    default: ".vcs.pr.ticket"
   jira_base_url:
     description: Jira instance base URL (e.g. https://acme.atlassian.net)
   jira_user:
@@ -103,6 +111,11 @@ inputs:
       refused, timeout, 429, 5xx. A rejected credential or an unknown ticket is
       not retried.
     default: "3"
+  github_app:
+    description: GitHub App to mint API tokens from, by its name in `lunar github-app add` (e.g. `lunar-lib`). Unset, the plugin uses the GH_TOKEN secret without calling the Hub; set, the secret is the fallback when the App can't mint a token.
+  github_app_only:
+    description: Fail instead of falling back to the GH_TOKEN secret, to check the `github_app` App works before the secret is removed.
+    default: "false"
 
 secrets:
   JIRA_TOKEN:

@@ -68,8 +68,9 @@ policies:
   - name: aws-alb-waf-enabled
     description: |
       Requires every internet-facing Application Load Balancer to have an AWS WAF
-      web ACL associated. Unprotected public ALBs are exposed to common web
-      exploits such as SQL injection and cross-site scripting.
+      web ACL associated, including ALBs the AWS Load Balancer Controller builds
+      from Kubernetes Ingresses. Unprotected public ALBs are exposed to common
+      web exploits such as SQL injection and cross-site scripting.
     mainPython: aws_alb_waf_enabled.py
     keywords: ["aws waf", "alb", "application load balancer", "web acl", "soc2", "owasp"]
 
@@ -107,9 +108,10 @@ policies:
 
   - name: aws-elb-access-logging
     description: |
-      Requires Elastic Load Balancers to have access logging enabled so request
-      traffic is recorded to S3 for audit, troubleshooting, and security
-      investigations.
+      Requires Application and Classic Load Balancers, including ALBs the AWS
+      Load Balancer Controller builds from Kubernetes Ingresses, to have access
+      logging enabled so request traffic is recorded to S3 for audit,
+      troubleshooting, and security investigations.
     mainPython: aws_elb_access_logging.py
     keywords: ["elb", "load balancer", "access logging", "s3 logs", "audit", "soc2"]
 
@@ -148,16 +150,18 @@ policies:
 
   - name: aws-ebs-volume-encryption
     description: |
-      Requires EBS volumes (standalone and instance block devices) to be
-      encrypted at rest, protecting data on disk with KMS-managed keys.
+      Requires EBS volumes (standalone, instance block devices, launch templates
+      and EKS-module node groups) to be encrypted at rest. An instance or node
+      group that leaves its root volume to the AMI default passes only when
+      aws_ebs_encryption_by_default is declared.
     mainPython: aws_ebs_volume_encryption.py
     keywords: ["ebs volume", "encryption at rest", "kms", "ec2 disk", "data protection", "soc2"]
 
   - name: aws-elb-https-only
     description: |
       Requires load balancers to enforce encrypted transport. HTTP listeners must
-      redirect to HTTPS, and listeners must use HTTPS/TLS so traffic in transit is
-      never sent in cleartext.
+      redirect to HTTPS, and Classic Load Balancer listeners must use HTTPS/SSL.
+      TCP/UDP pass-through listeners are not evaluated.
     mainPython: aws_elb_https_only.py
     keywords: ["elb", "https", "tls", "encryption in transit", "load balancer listener", "soc2"]
 
@@ -407,6 +411,15 @@ policies:
     keywords: ["iam", "passrole", "privilege escalation", "least privilege", "roles", "soc2"]
 
 inputs:
+  s3_terminal_log_destinations:
+    description: |
+      JSON object mapping exact repository-relative file:aws_s3_bucket.name
+      identities to approval reasons/references. Exempts only those explicitly
+      approved terminal destinations from aws-s3-access-logging. Each must be
+      referenced by another source's separate or inline logging in the same
+      module. Entries absent from a component are ignored. No wildcards;
+      exception-dependent results are SKIPPED and name the selected identities.
+    default: "{}"
   required_backend_types:
     description: Comma-separated list of approved backend types (empty = any remote backend)
     default: ""

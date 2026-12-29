@@ -11,7 +11,7 @@ For teams whose top priority is vulnerability scanning, secret detection, and su
 | `gitleaks` | Secret scanning (zero-config) |
 | `trivy` | Dependency vulnerability scanning (zero-config) |
 | `syft` | SBOM generation (zero-config) |
-| `semgrep` | SAST scanning (skips if not configured) |
+| `semgrep` | Detects Semgrep scans (skips if not configured). `auto` is excluded because it needs a ruleset |
 | `snyk` | Snyk security scanning (skips if not configured) |
 | `codeql` | CodeQL static analysis (skips if not configured) |
 | `docker` | Dockerfile analysis |

@@ -1,0 +1,7 @@
+# Test-only: a ruleset with nothing but a generic rule, which reaches every file.
+rules:
+  - id: test.generic.todo-marker
+    languages: [generic]
+    severity: INFO
+    message: a TODO marker
+    pattern: TODO

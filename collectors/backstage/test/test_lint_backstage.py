@@ -9,7 +9,7 @@ import unittest
 
 HERE = os.path.dirname(__file__)
 sys.path.insert(0, os.path.join(HERE, ".."))
-from lint_backstage import entity_dirs, lint, lint_documents, repo_dir
+from lint_backstage import child_dir, entity_dirs, lint, lint_documents, repo_dir
 
 SCRIPT = os.path.join(HERE, "..", "lint_backstage.py")
 
@@ -708,6 +708,37 @@ class TestRepoDir(unittest.TestCase):
 
     def test_no_repo_is_none(self):
         self.assertIsNone(repo_dir("https://github.com/acme/monorepo/tree/main/x", ""))
+
+
+class TestChildDir(unittest.TestCase):
+    """A fetched entity's source-location below the component's own directory."""
+
+    def test_below_the_repo_root(self):
+        self.assertEqual(
+            child_dir("url:https://github.com/acme/monorepo/tree/main/services/api/", REPO),
+            "services/api",
+        )
+
+    def test_the_root_itself_another_repo_or_nothing_is_not_a_child(self):
+        for url in (
+            "url:https://github.com/acme/monorepo/",
+            "url:https://github.com/acme/backstage-catalog/tree/main/services/api/",
+            None,
+        ):
+            self.assertIsNone(child_dir(url, REPO), url)
+
+    def test_below_a_subdirectory_component(self):
+        url = "url:https://github.com/acme/monorepo/tree/main/services/api/v2/"
+        self.assertEqual(child_dir(url, REPO, "services/api"), "services/api/v2")
+        self.assertEqual(child_dir(url, REPO, "services/api/"), "services/api/v2")
+
+    def test_the_component_itself_a_sibling_or_a_prefix_is_not_a_child(self):
+        for url in (
+            "url:https://github.com/acme/monorepo/tree/main/services/api/",
+            "url:https://github.com/acme/monorepo/tree/main/services/web/",
+            "url:https://github.com/acme/monorepo/tree/main/services/api-v2/",
+        ):
+            self.assertIsNone(child_dir(url, REPO, "services/api"), url)
 
 
 class TestEntityDirs(unittest.TestCase):

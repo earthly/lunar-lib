@@ -38,6 +38,56 @@ find_repo_root() {
   return 1
 }
 
+# Sets REPO_ROOT, COMPONENT_DIR (this component's directory relative to the repo
+# root, "" at the root) and REPO_ID (the repo as <host>/<path>, "" when the
+# component id doesn't match). The component id is <repo>/<subdir> (GitLab:
+# <repo>/-/<subdir>), or just <repo> at the root.
+locate_component() {
+  local here
+  COMPONENT_DIR=""
+  REPO_ID=""
+  here="$(pwd -P)"
+  REPO_ROOT="$(find_repo_root || true)"
+  if [ -z "$REPO_ROOT" ]; then
+    return 0
+  elif [ "$here" = "$REPO_ROOT" ]; then
+    REPO_ID="${LUNAR_COMPONENT_ID:-}"
+  elif [[ "$here" == "$REPO_ROOT"/* ]]; then
+    COMPONENT_DIR="${here#"$REPO_ROOT"/}"
+    case "${LUNAR_COMPONENT_ID:-}" in
+      */"$COMPONENT_DIR")
+        REPO_ID="${LUNAR_COMPONENT_ID%/"$COMPONENT_DIR"}"
+        REPO_ID="${REPO_ID%/-}"
+        ;;
+    esac
+  fi
+}
+
+# The directory below this component's own that source-location $1 names, if
+# any. An entity defined there is one the component's Location registers.
+child_dir() {
+  [ -n "$1" ] || return 0
+  locate_component
+  [ -n "$REPO_ID" ] || return 0
+  python3 -B -c 'import sys; sys.path.insert(0, sys.argv[1]); from lint_backstage import child_dir; print(child_dir(*sys.argv[2:]) or "")' \
+    "$SCRIPT_DIR" "$1" "$REPO_ID" "$COMPONENT_DIR"
+}
+
+# The component's `backstage/entity-ref` meta, trimmed; empty when unset.
+entity_ref_meta() {
+  printf '%s' "${LUNAR_COMPONENT_META:-}" \
+    | jq -r '."backstage/entity-ref" | strings | gsub("^\\s+|\\s+$"; "")' 2>/dev/null || true
+}
+
+# A ref as lowercased <kind>:<namespace>/<name>, with kind defaulting to
+# component and namespace to default, so two spellings of one entity match.
+canonical_ref() {
+  local ref="$1" kind=component ns=default
+  case "$ref" in *:*) kind="${ref%%:*}"; ref="${ref#*:}" ;; esac
+  case "$ref" in */*) ns="${ref%%/*}"; ref="${ref#*/}" ;; esac
+  printf '%s\n' "${kind,,}:${ns,,}/${ref,,}"
+}
+
 # Parent-directory lookup inputs; fallbacks match the manifest defaults.
 SEARCH_PARENT_DIRS="${LUNAR_VAR_SEARCH_PARENT_DIRS:-false}"
 MATCH=""
@@ -59,21 +109,11 @@ elif [ "$SEARCH_PARENT_DIRS" = "true" ]; then
   # A monorepo subdirectory component (the hub runs collectors from
   # <repo>/<subdir>, whole repo checked out) whose entity lives in a file shared
   # higher up. Walk up to the repo root; the nearest file wins, and the linter
-  # keeps only the entities that point at this directory.
-  HERE="$(pwd -P)"
-  REPO_ROOT="$(find_repo_root || true)"
-  if [ -n "$REPO_ROOT" ] && [[ "$HERE" == "$REPO_ROOT"/* ]]; then
-    COMPONENT_DIR="${HERE#"$REPO_ROOT"/}"
-    # The component id is <repo>/<subdir> (GitLab: <repo>/-/<subdir>). URLs are
-    # matched against that repo, so no repo means no match.
-    REPO_ID=""
-    case "${LUNAR_COMPONENT_ID:-}" in
-      */"$COMPONENT_DIR")
-        REPO_ID="${LUNAR_COMPONENT_ID%/"$COMPONENT_DIR"}"
-        REPO_ID="${REPO_ID%/-}"
-        ;;
-    esac
-    dir="$HERE"
+  # keeps only the entities that point at this directory. URLs are matched
+  # against the component's repo, so no repo means no match.
+  locate_component
+  if [ -n "$COMPONENT_DIR" ]; then
+    dir="$(pwd -P)"
     up=""
     while [ -n "$REPO_ID" ] && [ "$dir" != "$REPO_ROOT" ] && [ "$dir" != "/" ]; do
       dir="$(dirname "$dir")"
@@ -89,42 +129,98 @@ elif [ "$SEARCH_PARENT_DIRS" = "true" ]; then
   fi
 fi
 
-if [ -z "$CATALOG_FILE" ]; then
-  # No catalog-info.yaml found — write nothing. Absence of `.catalog.native.backstage`
-  # IS the signal. Policies use Check.exists(".catalog.native.backstage") to detect.
-  exit 0
-fi
-
-YQ_ERR=$(mktemp)
-trap 'rm -f "$YQ_ERR"' EXIT
-
-# `catalog-info.yaml` may declare multiple entities separated by `---`. Use
-# `yq ea` (eval-all) with `[.]` to collect every document into a single JSON
-# array: a plain `yq -o=json '.'` emits the docs as concatenated objects, which
-# is not valid JSON and makes the linter choke ("Invalid parser output"),
-# false-failing every downstream policy. A single-document file yields a
-# one-element array, so the linter's aggregate shape is uniform. Truly malformed
-# YAML still exits non-zero and drops to the parse-error branch below.
-PARSE_OK=false
-if PARSED_JSON=$(yq ea -o=json '[.]' "$CATALOG_FILE" 2>"$YQ_ERR"); then
-  RESULT=$(echo "$PARSED_JSON" | python3 "$SCRIPT_DIR/lint_backstage.py" --path "$PATH_NORMALIZED" "${LINT_ARGS[@]}")
-  PARSE_OK=true
-  if [ "$RESULT" = "null" ]; then
-    # A shared file that doesn't describe this directory: same as no file.
-    echo "No entity in $PATH_NORMALIZED points at $COMPONENT_DIR ($MATCH); nothing collected." >&2
+# No catalog file describes this component. Without catalog_api_fallback, write
+# nothing: absence of `.catalog.native.backstage` IS the signal. With it, carry
+# on and fetch the entity named by the component's `backstage/entity-ref` meta,
+# exiting 0 (nothing written, same as no file) when that can't run. $1 is why no
+# file applies, logged in both cases.
+FALLBACK_REF=""
+start_fallback() {
+  if [ "${LUNAR_VAR_CATALOG_API_FALLBACK:-false}" != "true" ]; then
+    if [ -n "${1:-}" ]; then echo "$1; nothing collected." >&2; fi
     exit 0
   fi
-else
-  ERR_MSG=$(tr '\n' ' ' < "$YQ_ERR" | sed 's/[[:space:]]*$//' | head -c 500)
-  [ -z "$ERR_MSG" ] && ERR_MSG="YAML parse error"
-  RESULT=$(jq -n \
-    --arg path "$PATH_NORMALIZED" \
-    --arg msg "$ERR_MSG" \
-    '{
-      valid: false,
-      errors: [{line: 0, message: $msg, severity: "error"}],
-      path: $path
-    }')
+  if [ -n "${1:-}" ]; then echo "$1." >&2; fi
+  if [ -z "${LUNAR_VAR_BACKSTAGE_URL:-}" ]; then
+    echo "catalog_api_fallback needs backstage_url; nothing collected." >&2
+    exit 0
+  fi
+  FALLBACK_REF=$(entity_ref_meta)
+  if [ -z "$FALLBACK_REF" ]; then
+    echo "No catalog file, and no backstage/entity-ref meta to look the entity up by; nothing collected." >&2
+    exit 0
+  fi
+  echo "No catalog file describes this component; fetching $FALLBACK_REF from the Backstage catalog." >&2
+}
+
+if [ -z "$CATALOG_FILE" ]; then
+  start_fallback ""
+fi
+
+PARSE_OK=false
+RESULT=""
+if [ -z "$FALLBACK_REF" ]; then
+  YQ_ERR=$(mktemp)
+  trap 'rm -f "$YQ_ERR"' EXIT
+
+  # `catalog-info.yaml` may declare multiple entities separated by `---`. Use
+  # `yq ea` (eval-all) with `[.]` to collect every document into a single JSON
+  # array: a plain `yq -o=json '.'` emits the docs as concatenated objects, which
+  # is not valid JSON and makes the linter choke ("Invalid parser output"),
+  # false-failing every downstream policy. A single-document file yields a
+  # one-element array, so the linter's aggregate shape is uniform. Truly malformed
+  # YAML still exits non-zero and drops to the parse-error branch below.
+  if PARSED_JSON=$(yq ea -o=json '[.]' "$CATALOG_FILE" 2>"$YQ_ERR"); then
+    LINTED=$(echo "$PARSED_JSON" | python3 "$SCRIPT_DIR/lint_backstage.py" --path "$PATH_NORMALIZED" "${LINT_ARGS[@]}")
+    if [ "$LINTED" = "null" ]; then
+      # A shared file that doesn't describe this directory: same as no file.
+      start_fallback "No entity in $PATH_NORMALIZED points at $COMPONENT_DIR ($MATCH)"
+    else
+      RESULT="$LINTED"
+      PARSE_OK=true
+    fi
+  else
+    ERR_MSG=$(tr '\n' ' ' < "$YQ_ERR" | sed 's/[[:space:]]*$//' | head -c 500)
+    [ -z "$ERR_MSG" ] && ERR_MSG="YAML parse error"
+    RESULT=$(jq -n \
+      --arg path "$PATH_NORMALIZED" \
+      --arg msg "$ERR_MSG" \
+      '{
+        valid: false,
+        errors: [{line: 0, message: $msg, severity: "error"}],
+        path: $path
+      }')
+  fi
+fi
+
+# A Location-only file points at other catalog files rather than describing this
+# component. With catalog_api_fallback, the entity its backstage/entity-ref names
+# replaces the Location below; the file's own fields stay for the file checks.
+ROOT_REF=""
+if [ "$PARSE_OK" = true ] && [ "${LUNAR_VAR_CATALOG_API_FALLBACK:-false}" = "true" ]; then
+  if echo "$RESULT" | jq -e '.valid == true and (.entities | length) > 0 and all(.entities[]; .kind == "Location")' >/dev/null 2>&1; then
+    ROOT_REF=$(entity_ref_meta)
+    ROOT_KIND=component
+    case "$ROOT_REF" in
+      *:*) ROOT_KIND="${ROOT_REF%%:*}" ;;
+    esac
+    if [ -z "${LUNAR_VAR_BACKSTAGE_URL:-}" ]; then
+      echo "$PATH_NORMALIZED holds only a Location, and catalog_api_fallback needs backstage_url to look up this component's entity; judging the Location." >&2
+      ROOT_REF=""
+    elif [ -z "$ROOT_REF" ]; then
+      echo "$PATH_NORMALIZED holds only a Location, and there's no backstage/entity-ref meta to look up this component's entity by; judging the Location." >&2
+    elif [ "${ROOT_KIND,,}" != component ]; then
+      echo "$PATH_NORMALIZED holds only a Location, and backstage/entity-ref $ROOT_REF names a ${ROOT_KIND}, not a Component; judging the Location." >&2
+      ROOT_REF=""
+    fi
+  elif FILE_REF=$(echo "$RESULT" | jq -er 'select(.kind == "Component" and (.metadata.name | type) == "string")
+                    | "component:\(.metadata.namespace // "default")/\(.metadata.name)" | ascii_downcase' 2>/dev/null); then
+    # A local Component always wins over the ref. Say so when they disagree.
+    REF=$(entity_ref_meta)
+    if [ -n "$REF" ] && [ "$(canonical_ref "$REF")" != "$FILE_REF" ]; then
+      echo "$PATH_NORMALIZED describes $FILE_REF, but backstage/entity-ref is $REF; the file wins." >&2
+    fi
+  fi
 fi
 
 # --- Referential integrity (optional) ---
@@ -325,9 +421,12 @@ assume_role_chain() {
 }
 
 BACKSTAGE_URL="${LUNAR_VAR_BACKSTAGE_URL:-}"
-if [ "$PARSE_OK" = true ] && [ -n "$BACKSTAGE_URL" ]; then
+if { [ "$PARSE_OK" = true ] || [ -n "$FALLBACK_REF" ]; } && [ -n "$BACKSTAGE_URL" ]; then
   BASE_URL="${BACKSTAGE_URL%/}"
-  DEFAULT_NS=$(echo "$RESULT" | jq -r '.metadata.namespace // "default"')
+  DEFAULT_NS=default
+  if [ "$PARSE_OK" = true ]; then
+    DEFAULT_NS=$(echo "$RESULT" | jq -r '.metadata.namespace // "default"')
+  fi
 
   # Path prefix before /catalog/entities — `/api` for a standard Backstage
   # layout, "" for an instance whose catalog API is mounted at the root (e.g.
@@ -435,6 +534,24 @@ if [ "$PARSE_OK" = true ] && [ -n "$BACKSTAGE_URL" ]; then
   # injecting a second filter, which Backstage would OR in.
   url_escape() { jq -rn --arg s "$1" '$s|@uri'; }
 
+  # The canonical ref and the annotations of the entity in $ENTITY_BODY_FILE,
+  # as JSON to merge into a ref entry. Other collectors read annotations from
+  # here (pagerduty finds its service ID this way) instead of calling Backstage
+  # again. `{}` when the body isn't an entity: nothing is inferred from a
+  # response we couldn't read.
+  entity_facts() {
+    local facts
+    facts=$(jq -c '
+      if type == "object" and (.kind | type) == "string"
+         and (.metadata | type) == "object" and (.metadata.name | type) == "string"
+      then {ref: "\(.kind | ascii_downcase):\(.metadata.namespace // "default")/\(.metadata.name)"}
+           + (if (.metadata.annotations | type) == "object" and (.metadata.annotations | length) > 0
+              then {annotations: .metadata.annotations} else {} end)
+      else {} end' "$ENTITY_BODY_FILE" 2>/dev/null) || facts=""
+    [ -n "$facts" ] || facts='{}'
+    printf '%s\n' "$facts"
+  }
+
   resolve_ref() {
     # $1 = Backstage kind (domain|system); $2 = declared reference value.
     # Emits a JSON object: {name, exists} on a definitive answer, or
@@ -517,13 +634,13 @@ if [ "$PARSE_OK" = true ] && [ -n "$BACKSTAGE_URL" ]; then
           '{name: $name, error: $err}'
       elif [ "$item_count" -gt 0 ]; then
         printf '%s' "$body" | jq -c '.items[0]' > "$ENTITY_BODY_FILE" 2>/dev/null || :
-        jq -n --arg name "$value" '{name: $name, exists: true}'
+        jq -n --arg name "$value" --argjson facts "$(entity_facts)" '{name: $name, exists: true} + $facts'
       else
         jq -n --arg name "$value" '{name: $name, exists: false}'
       fi
     elif [ "$http_code" = "200" ]; then
       printf '%s' "$body" > "$ENTITY_BODY_FILE"
-      jq -n --arg name "$value" '{name: $name, exists: true}'
+      jq -n --arg name "$value" --argjson facts "$(entity_facts)" '{name: $name, exists: true} + $facts'
     elif [ "$http_code" = "404" ]; then
       jq -n --arg name "$value" '{name: $name, exists: false}'
     else
@@ -537,6 +654,82 @@ if [ "$PARSE_OK" = true ] && [ -n "$BACKSTAGE_URL" ]; then
   # for why this can't be a variable.
   ENTITY_BODY_FILE=$(mktemp)
   trap 'rm -f "$YQ_ERR" "$ENTITY_BODY_FILE"' EXIT
+
+  # Fetches the entity a backstage/entity-ref ($1) names; a bare name resolves
+  # in the default namespace. On a definitive hit on a readable entity, sets
+  # FETCHED to its apiVersion, kind, metadata and spec and ENTITY_ENTRY to its
+  # `.refs.entity` entry. Otherwise returns 1 with FETCH_REASON.
+  fetch_entity() {
+    local kind=component saved_ns="$DEFAULT_NS"
+    case "$1" in
+      *:*) kind="${1%%:*}" ;;
+    esac
+    DEFAULT_NS=default
+    ENTITY_ENTRY=$(resolve_ref "${kind,,}" "$1")
+    DEFAULT_NS="$saved_ns"
+    if [ "$(echo "$ENTITY_ENTRY" | jq -r '.exists // empty')" != "true" ] \
+       || ! FETCHED=$(jq -ce 'if type == "object" and (.kind | type) == "string"
+                                and (.metadata.name | type) == "string"
+                              then {apiVersion, kind, metadata, spec} | with_entries(select(.value != null))
+                              else error("not an entity") end' "$ENTITY_BODY_FILE" 2>/dev/null); then
+      FETCH_REASON=$(echo "$ENTITY_ENTRY" | jq -r 'if .error then .error elif .exists == false then "not in the catalog" else "unreadable response" end')
+      return 1
+    fi
+    ENTITY_ENTRY=$(echo "$ENTITY_ENTRY" | jq --arg name "$(echo "$FETCHED" | jq -r '.metadata.name')" '.name = $name')
+  }
+
+  ENTITY_FETCHED=false
+  ROOT_ERROR=""
+  if [ -n "$FALLBACK_REF" ]; then
+    # No catalog file: the fetched entity becomes the result. Only a definitive
+    # hit on a readable entity writes anything; a miss, an error or a setup
+    # problem writes nothing, exactly as with no catalog file.
+    if ! fetch_entity "$FALLBACK_REF"; then
+      echo "Couldn't fetch $FALLBACK_REF from the Backstage catalog ($FETCH_REASON); nothing collected." >&2
+      exit 0
+    fi
+    RESULT=$(echo "$FETCHED" | jq -c '{entity_source: "catalog-api"} + .')
+    ENTITY_FETCHED=true
+  elif [ -n "$ROOT_REF" ]; then
+    # A Location-only file: the fetched Component replaces the Location, unless
+    # it is defined below this component's directory, which makes it one of the
+    # entities the Location registers. Anything else keeps the Location.
+    if ! fetch_entity "$ROOT_REF"; then
+      echo "Couldn't fetch $ROOT_REF from the Backstage catalog ($FETCH_REASON); judging the Location in $PATH_NORMALIZED." >&2
+      # A lookup that couldn't finish (not a ref the catalog doesn't have) is
+      # recorded, so the policy can tell an outage from missing metadata.
+      if [ "$FETCH_REASON" != "not in the catalog" ]; then
+        ROOT_ERROR=$(jq -cn --arg name "$ROOT_REF" --arg err "$FETCH_REASON" '{name: $name, error: $err}')
+      fi
+    elif CHILD=$(child_dir "$(echo "$FETCHED" | jq -r '.metadata.annotations["backstage.io/source-location"] | strings')") \
+         && [ -n "$CHILD" ]; then
+      echo "$ROOT_REF is defined in $CHILD, below this component, so it's an entity the Location registers, not this component's own; judging the Location." >&2
+    else
+      echo "$PATH_NORMALIZED holds only a Location; judging $ROOT_REF from the Backstage catalog instead." >&2
+      RESULT=$(jq -cn --argjson file "$RESULT" --argjson e "$FETCHED" \
+        '($file | {valid, errors, path}) + {entity_source: "catalog-api"} + $e + ($file | {entities})')
+      ENTITY_FETCHED=true
+    fi
+  fi
+
+  if [ "$ENTITY_FETCHED" = true ]; then
+    # Its lookup is the `.refs.entity` entry, and the hops below run off it.
+    DEFAULT_NS=$(echo "$FETCHED" | jq -r '.metadata.namespace // "default"')
+    REFS=$(echo "$REFS" | jq --arg kind "$(echo "$FETCHED" | jq -r '.kind')" --argjson e "$ENTITY_ENTRY" '. + {entity: ({kind: $kind} + $e)}')
+  else
+    # The primary entity itself, as the live catalog has it. Backstage processors
+    # can add annotations the file doesn't carry, such as an ID inherited from
+    # the entity's System, so readers of annotations want this copy.
+    ENTITY_KIND=$(echo "$RESULT" | jq -r '.kind | strings')
+    ENTITY_NAME=$(echo "$RESULT" | jq -r '.metadata.name | strings')
+    if [ -n "$ENTITY_KIND" ] && [ -n "$ENTITY_NAME" ]; then
+      ENTITY_ENTRY=$(resolve_ref "${ENTITY_KIND,,}" "$ENTITY_NAME")
+      REFS=$(echo "$REFS" | jq --arg kind "$ENTITY_KIND" --argjson e "$ENTITY_ENTRY" '. + {entity: ({kind: $kind} + $e)}')
+    fi
+    if [ -n "$ROOT_ERROR" ]; then
+      REFS=$(echo "$REFS" | jq --argjson e "$ROOT_ERROR" '. + {entity_ref: $e}')
+    fi
+  fi
 
   DOMAIN_REF=$(echo "$RESULT" | jq -r '.spec.domain // empty')
   if [ -n "$DOMAIN_REF" ]; then
@@ -570,7 +763,18 @@ if [ "$PARSE_OK" = true ] && [ -n "$BACKSTAGE_URL" ]; then
     # invariant so that stays true if resolve_ref ever starts capturing error
     # bodies too.
     if [ "$(echo "$SYSTEM_ENTRY" | jq -r '.exists // false')" = "true" ]; then
-      SYSTEM_DOMAIN_REF=$(jq -r '.spec.domain // empty' "$ENTITY_BODY_FILE" 2>/dev/null || :)
+      # Record whether the System declares a domain: without it, "belongs to
+      # no domain" looks the same as a collector that never checked. Left unset
+      # when the body isn't an entity, so nothing is inferred from a response
+      # we couldn't read.
+      if SYSTEM_DOMAIN_REF=$(jq -er 'if type == "object" and has("kind") then (.spec.domain // "" | tostring) else error("not an entity") end' \
+           "$ENTITY_BODY_FILE" 2>/dev/null); then
+        HAS_DOMAIN=false
+        [ -n "$SYSTEM_DOMAIN_REF" ] && HAS_DOMAIN=true
+        REFS=$(echo "$REFS" | jq --argjson has "$HAS_DOMAIN" '.system += {has_domain: $has}')
+      else
+        SYSTEM_DOMAIN_REF=""
+      fi
       if [ -n "$SYSTEM_DOMAIN_REF" ]; then
         # A bare reference on the System resolves against the SYSTEM's namespace,
         # not the component's — they can differ — so borrow it for this lookup.
@@ -594,4 +798,5 @@ if [ "$PARSE_OK" = true ] && [ -n "$BACKSTAGE_URL" ]; then
   RESULT=$(echo "$RESULT" | jq --argjson refs "$REFS" '. + {refs: $refs}')
 fi
 
+[ -n "$RESULT" ] || exit 0
 echo "$RESULT" | lunar collect -j ".catalog.native.backstage" -
