@@ -67,7 +67,7 @@ policies/<name>/
 ├── README.md              # Documentation
 ├── requirements.txt       # lunar-policy==0.2.2 (if Python)
 └── assets/
-    └── <name>.svg         # Icon (black fill!)
+    └── <name>.svg         # Icon in color, see ai-context/policy-icons.md
 ```
 
 ### YAML manifest rules
@@ -90,6 +90,8 @@ Follow the template in `collector-README-template.md` or `policy-README-template
 - Notes on anything non-obvious
 
 ### SVG icon rules
+
+A policy's icon is in color: follow [policy-icons.md](../../ai-context/policy-icons.md) instead of this list. For a collector:
 
 - **Must use `fill="black"`** — not white, not colored. The website converts to white automatically. Black is visible in GitHub PR diffs.
 - Source from [simple-icons](https://github.com/simple-icons/simple-icons) when possible:

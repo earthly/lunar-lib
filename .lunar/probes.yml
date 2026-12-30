@@ -69,7 +69,10 @@ probes:
   - name: svg-black-fill
     hook:
       type: agent-after-file-edit
-      paths: "**/assets/*.svg"
+      paths:
+        - "collectors/**/assets/*.svg"
+        - "catalogers/**/assets/*.svg"
+        - "probes/**/assets/*.svg"
     check: "grep -qE 'fill=\"black\"' {file} && ! grep -iqE 'fill=\"(white|#fff|#ffffff)\"' {file}"
     message: "SVG must use fill=\"black\". Website converts to white automatically."
 
@@ -131,9 +134,19 @@ probes:
   - name: svg-grayscale
     hook:
       type: agent-after-file-edit
-      paths: "**/assets/*.svg"
+      paths:
+        - "collectors/**/assets/*.svg"
+        - "catalogers/**/assets/*.svg"
+        - "probes/**/assets/*.svg"
     check: "python3 scripts/validate_svg_grayscale.py"
     message: "SVG asset uses non-grayscale colors. The website flattens rgb() fills to white — use white-with-opacity, black, none, or url(#gradient) referencing white stops."
+
+  - name: policy-icon
+    hook:
+      type: agent-after-file-edit
+      paths: "policies/**/assets/*.svg"
+    check: "python3 scripts/validate_policy_icons.py --no-render"
+    message: "Policy icon breaks the rules in ai-context/policy-icons.md. This probe reads only the source; also run scripts/validate_policy_icons.py without --no-render, and look at the icon with scripts/policy_icon_sheet.py."
 
   - name: earthfile-wiring
     hook:

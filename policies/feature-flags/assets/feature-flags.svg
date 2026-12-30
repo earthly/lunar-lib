@@ -1,15 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64" fill="none">
-  <!-- Flag pole -->
-  <rect x="12" y="8" width="4" height="48" rx="2" fill="black"/>
-
-  <!-- Flag banner -->
-  <path d="M16 10 L48 10 C50 10 52 12 50 16 L46 22 L50 28 C52 32 50 34 48 34 L16 34 Z" fill="black"/>
-
-  <!-- Clock circle -->
-  <circle cx="48" cy="48" r="12" fill="none" stroke="black" stroke-width="1.5"/>
-
-  <!-- Clock hands -->
-  <line x1="48" y1="48" x2="48" y2="42" stroke="black" stroke-width="2" stroke-linecap="round"/>
-  <line x1="48" y1="48" x2="53" y2="48" stroke="black" stroke-width="2" stroke-linecap="round"/>
-  <circle cx="48" cy="48" r="1.5" fill="black"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48">
+  <path fill="#00aa77" d="M10 5h36l-6.5 12.5L46 30H10z"/>
+  <rect x="3" y="1" width="6.5" height="46" rx="3.2" fill="#f0f2f5"/>
+  <rect x="14" y="11" width="21" height="13" rx="6.5" fill="#f0f2f5"/>
+  <circle cx="28.5" cy="17.5" r="4.3" fill="#007d58"/>
 </svg>

@@ -1,18 +1,8 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64" fill="none">
-  <!-- Shipping container - 3D view, elongated rectangle -->
-  <!-- Top face (filled to give bold 3D presence) -->
-  <path d="M4 24L20 28L60 20L44 16L4 24Z" fill="black"/>
-  <!-- Outline -->
-  <path d="M4 24L44 16L60 20L60 44L20 52L4 48L4 24Z" fill="none" stroke="black" stroke-width="2" stroke-linejoin="round"/>
-  <path d="M4 24L20 28L60 20" fill="none" stroke="black" stroke-width="2" stroke-linejoin="round"/>
-  <path d="M20 28L20 52" stroke="black" stroke-width="2"/>
-  <!-- Corrugated ridges on long side -->
-  <path d="M26 29L26 50" stroke="black" stroke-width="1" opacity="0.5"/>
-  <path d="M32 28L32 49" stroke="black" stroke-width="1" opacity="0.5"/>
-  <path d="M38 26.5L38 47.5" stroke="black" stroke-width="1" opacity="0.5"/>
-  <path d="M44 25L44 46" stroke="black" stroke-width="1" opacity="0.5"/>
-  <path d="M50 23.5L50 44.5" stroke="black" stroke-width="1" opacity="0.5"/>
-  <path d="M56 22L56 43" stroke="black" stroke-width="1" opacity="0.5"/>
-  <!-- Door lines on front face -->
-  <path d="M12 26L12 50" stroke="black" stroke-width="1.2" opacity="0.6"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48">
+  <rect x="12.5" y="5" width="23" height="18" rx="2" fill="#ffcc33"/>
+  <path fill="none" stroke="#cc9900" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M15.5 8.8v10.4 M21.2 8.8v10.4 M26.8 8.8v10.4 M32.5 8.8v10.4"/>
+  <rect x="1" y="25" width="22.2" height="18" rx="2" fill="#0099bb"/>
+  <path fill="none" stroke="#007390" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M4 28.8v10.4 M9.4 28.8v10.4 M14.8 28.8v10.4 M20.2 28.8v10.4"/>
+  <rect x="24.8" y="25" width="22.2" height="18" rx="2" fill="#ff6465"/>
+  <path fill="none" stroke="#d1444c" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M27.8 28.8v10.4 M33.2 28.8v10.4 M38.6 28.8v10.4 M44 28.8v10.4"/>
 </svg>

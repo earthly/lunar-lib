@@ -151,15 +151,18 @@ test:
 lint:
     FROM python:3.12-alpine
     WORKDIR /workspace
-    RUN pip install --quiet pyyaml
+    RUN pip install --quiet pyyaml resvg-py==0.6.0
     COPY --dir ai-context catalogers collectors policies probes scripts starter-packs .
     COPY Earthfile .
     # Unified README structure validation for all plugin types
     RUN python scripts/validate_readme_structure.py
     # Landing page metadata validation for all plugin types
     RUN python scripts/validate_landing_page_metadata.py
-    # SVG icon grayscale validation (rgb colors get flattened on the website)
+    # Icons of collectors, catalogers and probes: one color (the website turns them white)
     RUN python scripts/validate_svg_grayscale.py
+    # Icons of policies: a logo or a picture in color (ai-context/policy-icons.md)
+    RUN python scripts/validate_policy_icons.py --self-test
+    RUN python scripts/validate_policy_icons.py
     # Validate all plugin Earthfiles with image targets are wired into +all
     RUN python scripts/validate_earthfile_wiring.py
     # Validate earthly/lunar-lib image tags are canonical (-main / -vX.Y.Z), not dev/personal builds

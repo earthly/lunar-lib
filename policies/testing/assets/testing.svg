@@ -1,5 +1,8 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-  <!-- Checkmark in circle (passing test) -->
-  <circle cx="12" cy="12" r="10"/>
-  <polyline points="8 12 11 15 16 9"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48">
+  <path fill="#f0f2f5" d="M16 4h16v14l11 21a5.5 5.5 0 0 1-5 8H10a5.5 5.5 0 0 1-5-8l11-21z"/>
+  <rect x="13" y="1" width="22" height="6" rx="3" fill="#f0f2f5"/>
+  <path fill="#141a28" d="M20 7h8v12l3.5 7h-15l3.5-7z"/>
+  <path fill="#00aa77" d="M14.7 28h18.6l5.7 11.5a2.5 2.5 0 0 1-2 3.5H11a2.5 2.5 0 0 1-2-3.5z"/>
+  <circle cx="19" cy="37" r="2.6" fill="#f0f2f5"/>
+  <circle cx="27.5" cy="33.5" r="2" fill="#f0f2f5"/>
 </svg>

@@ -181,7 +181,7 @@ already exists.
 
 ## SVG icon
 
-Same rules as collectors/policies:
+Same rules as collectors (policy icons are in color, probe icons aren't):
 
 - `fill="currentColor"` or `fill="black"` — never white, never a
   coloured fill. The website inverts to white on dark backgrounds

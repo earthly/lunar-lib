@@ -183,6 +183,8 @@ it's a sharp tool. The headline traps:
 
 ### SVG icons
 
+These are for collectors, catalogers and probes. Policy icons are in color: see [policy-icons.md](../ai-context/policy-icons.md).
+
 | Mistake | Why it's wrong | Fix |
 |---------|---------------|-----|
 | Using `fill="white"` or colored fills | White is invisible on GitHub's white PR diff background. Reviewers can't see the icon. | Use `fill="black"`. The website converts to white automatically. |
