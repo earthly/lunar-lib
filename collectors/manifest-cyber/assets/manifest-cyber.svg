@@ -1,10 +1,1 @@
-<svg viewBox="0 0 64 64" xmlns="http://www.w3.org/2000/svg">
-  <!-- Manifest Cyber M mark: 5 dots connected by lines -->
-  <!-- Dots: bottom-left, top-left, center-bottom, top-right, bottom-right -->
-  <polyline points="8,56 8,8 32,36 56,8 56,56" fill="none" stroke="black" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"/>
-  <circle cx="8" cy="56" r="5" fill="black"/>
-  <circle cx="8" cy="8" r="5" fill="black"/>
-  <circle cx="32" cy="36" r="5" fill="black"/>
-  <circle cx="56" cy="8" r="5" fill="black"/>
-  <circle cx="56" cy="56" r="5" fill="black"/>
-</svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="2 2 60 60"><path fill="none" stroke="#00d9ff" stroke-width="4" stroke-linecap="round" stroke-linejoin="round" d="M8 56V8l24 28L56 8v48"/><circle cx="8" cy="56" r="6" fill="#00d9ff"/><circle cx="8" cy="8" r="6" fill="#00d9ff"/><circle cx="32" cy="36" r="6" fill="#00d9ff"/><circle cx="56" cy="8" r="6" fill="#00d9ff"/><circle cx="56" cy="56" r="6" fill="#00d9ff"/></svg>

@@ -696,7 +696,7 @@ landing_page:
     ABC standards across your organization.
   category: "devex-build-and-ci"      # Required: See categories below
   status: "stable"                    # Required: stable|beta|experimental|deprecated
-  icon: "assets/my-icon.svg"          # Required: Path relative to plugin directory
+  icon: "assets/my-icon.svg"          # Required: Path relative to plugin directory. In color, see plugin-icons.md
   
   # Related plugins for cross-linking (optional)
   related:
@@ -750,7 +750,7 @@ example_component_json: |
 | `landing_page.long_description` | Yes | Marketing description, max 300 chars, used for hero + meta |
 | `landing_page.category` | Yes | One of the 6 valid categories (see below) |
 | `landing_page.status` | Yes | `stable`, `beta`, `experimental`, or `deprecated` |
-| `landing_page.icon` | Yes | Path to SVG icon relative to plugin directory (file must exist) |
+| `landing_page.icon` | Yes | Path to SVG icon relative to plugin directory (file must exist). [plugin-icons.md](plugin-icons.md) explains how to make one |
 | `landing_page.related[]` | No | Array of related plugins (`slug`, `type`, `reason` max 80 chars) |
 | `collectors[].keywords` | Yes | Array of SEO keywords for this sub-collector (at least 1) |
 | `secrets[]` | No | Array of secrets this collector needs (for website display) |

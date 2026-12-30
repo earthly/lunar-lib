@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Validate that the SVG icons of collectors, catalogers and probes use grayscale-via-alpha only.
+"""Validate that the SVG icons of probes use grayscale-via-alpha only.
 
-Policy icons are in color: scripts/validate_policy_icons.py checks those.
+The icons of all other plugins are in color: scripts/validate_plugin_icons.py checks those.
 
 All SVG fills must be either:
   - fill:white with a fill-opacity value
@@ -66,11 +66,7 @@ def validate_svg(path):
 
 
 def main():
-    svg_files = sorted(
-        glob.glob("collectors/*/assets/*.svg")
-        + glob.glob("catalogers/*/assets/*.svg")
-        + glob.glob("probes/*/assets/*.svg")
-    )
+    svg_files = sorted(glob.glob("probes/*/assets/*.svg"))
 
     if not svg_files:
         print("No SVG assets found.")

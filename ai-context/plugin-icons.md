@@ -1,46 +1,49 @@
-# Policy icons
+# Plugin icons
 
-How to make the icon in `policies/<name>/assets/`. The website shows it at about 40px on a dark card (`#141a28`), in the list of guardrails and on the policy's page. This is only for policies: collectors, catalogers and probes have one-color icons, drawn with `fill="black"`, which the website turns white.
+How to make the icon in `assets/` of a policy, collector or cataloger. The website shows it at about 40px on a dark card (`#141a28`), in its lists and on the plugin's page. Probe icons aren't on the website and have their own rules, in [PROBE-PLAYBOOK-AI.md](../.ai-implementation/PROBE-PLAYBOOK-AI.md).
 
-There are two kinds:
+**Look for a namesake first.** A policy, a collector and a cataloger with the same name share one icon, so copy the file when there is one: `cp policies/terraform/assets/terraform.svg collectors/terraform/assets/`. When you change such an icon, change all of them. A plugin about one part of a product takes the product's icon too: the Argo CD deployment gate has the Argo CD logo.
 
-- **Logo:** the policy is about one product or language, such as Terraform, Claude or Python. Use its logo in one color.
-- **Picture:** the policy is about anything else, such as secrets, testing or tickets. Draw a small flat picture of one object. A policy that works with several products is this kind too: the ticket policy isn't about Jira.
+Otherwise there are two kinds:
+
+- **Logo:** the plugin is about one product or language, such as Terraform, Claude or Python. Use its logo in one color.
+- **Picture:** the plugin is about anything else, such as secrets, testing or tickets. Draw a small flat picture of one object. A plugin that works with several products is this kind too: the ticket policy isn't about Jira.
 
 ## Setup
 
 ```bash
 python3 -m venv .venv && .venv/bin/pip install resvg-py
-.venv/bin/python scripts/validate_policy_icons.py policies/<name>/assets/<name>.svg
-.venv/bin/python scripts/policy_icon_sheet.py <name>
+.venv/bin/python scripts/validate_plugin_icons.py collectors/<name>/assets/<name>.svg
+.venv/bin/python scripts/plugin_icon_sheet.py <name>
 ```
 
-The first script checks colors, contrast, size and position. It doesn't check line thickness or how many colors you use, so look at the icon too. `earthly +lint` runs it on every policy icon.
+The first script checks colors, contrast, size and position, and that namesakes share an icon. It doesn't check line thickness or how many colors you use, so look at the icon too. `earthly +lint` runs it on every icon.
 
 The second script draws a sheet and prints where it saved the page and the PNG (`-o` picks the place):
 
-- Without a name, it shows every policy icon. Start with this one.
-- With a name, it shows that icon large, and at 40px next to the others in its category. The icon has to exist, and the category comes from `lunar-policy.yml`.
+- Without a name, it shows every icon. Start with this one.
+- With a name, it shows that icon large, and at 40px next to the other collectors, catalogers, or policies of its category. The icon has to exist, and the category comes from `lunar-policy.yml`.
 
 The PNG is twice the real size, so an icon that is only just readable there is too detailed.
 
 ## Make a logo
 
-1. Get the shape from [simple-icons](https://github.com/simple-icons/simple-icons): `curl -fsSL "https://raw.githubusercontent.com/simple-icons/simple-icons/develop/icons/<slug>.svg"`. The slug is their name for the brand, not the policy's: Kafka is `apachekafka`. They're listed in [slugs.md](https://github.com/simple-icons/simple-icons/blob/develop/slugs.md).
+1. Get the shape from [simple-icons](https://github.com/simple-icons/simple-icons): `curl -fsSL "https://raw.githubusercontent.com/simple-icons/simple-icons/develop/icons/<slug>.svg"`. The slug is their name for the brand, not the plugin's: Kafka is `apachekafka`. They're listed in [slugs.md](https://github.com/simple-icons/simple-icons/blob/develop/slugs.md). If the brand isn't there, take the logo from the product's own repo or website, never from an icon site.
 2. Remove `<title>` and `role="img"`. Put `fill="#rrggbb"` on every shape: a shape without a fill is black, and can't be seen.
 3. Use the brand's own color, the `hex` in simple-icons' [data](https://github.com/simple-icons/simple-icons/blob/develop/data/simple-icons.json). It needs 3:1 contrast on the card, so lighten a dark one and keep the hue: Kubernetes is `#326ce5`, and its icon is `#4f86f0`. A black logo becomes `#f5f5f5`, unless people know the brand by another color: Rust is orange.
 4. If the shape leaves a lot of room in its `viewBox`, tighten the `viewBox` until the longer side nearly fills it.
+5. If the logo has several colors, give every part the main color, and leave a gap of card where two parts meet. The icons of `syft` and `grype` are made this way.
 
-Keep the shape as it is. Don't redraw, outline or decorate a logo.
+Keep the shape as it is. Don't redraw, outline or decorate a logo, and don't add a badge for what the plugin does with the product.
 
 ## Make a picture
 
 Draw it yourself from simple shapes. Don't copy or trace icons from Flaticon, the Noun Project or an image search: this repo is public under the MPL-2.0, and most of those licenses don't allow that.
 
-1. **Look at all the icons first:** `.venv/bin/python scripts/policy_icon_sheet.py`.
-2. **Pick the object.** One thing people can point at: a key for secrets, an hourglass for end-of-life runtimes, a flask for testing. Say the name of the policy to yourself, and take the first object that comes to mind. If the policy is about an idea, picture what goes wrong without it, or what somebody holds in their hand when it goes right.
-   Reuse another policy's object only when yours is about the very same thing, and add a badge: a dependency is a red box, so the dependency scan is the red box with a magnifier. Otherwise your policy gets its own object, even in the same field: tags that say who pays for a cloud resource are a price tag, not the infrastructure cloud with a badge.
-3. **Start from the [kit](#kit-of-parts)** when it has your object, and change it until it says what your policy is about. A plain window or document says nothing.
+1. **Look at all the icons first:** `.venv/bin/python scripts/plugin_icon_sheet.py`.
+2. **Pick the object.** One thing people can point at: a key for secrets, an hourglass for end-of-life runtimes, a life ring for disaster recovery. Say the name of the plugin to yourself, and take the first object that comes to mind. If the plugin is about an idea, picture what goes wrong without it, or what somebody holds in their hand when it goes right.
+   Reuse another plugin's object only when yours is about the very same thing, and add a badge: a dependency is a red box, so the dependency scan is the red box with a magnifier. Otherwise your plugin gets its own object, even in the same field: tags that say who pays for a cloud resource are a price tag, not the infrastructure cloud with a badge.
+3. **Start from the [kit](#kit-of-parts)** when it has your object, and change it until it says what your plugin is about. A plain window or document says nothing.
 4. **Draw** on the grid and with the palette below. Three to eight shapes are plenty, and one is fine when it says enough, like the key.
 5. **Check and look.** Run both scripts, open the PNG, and go through the [questions](#before-you-finish).
 
@@ -85,7 +88,7 @@ The check measures this: neighbors need 1.8:1 contrast.
 
 ## Kit of parts
 
-Each part fills the grid by itself and passes the check. Paste it between `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48">` and `</svg>`. For more examples, open the icons of the other policies.
+Each part fills the grid by itself and passes the check. Paste it between `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48">` and `</svg>`. For more examples, open the icons of the other plugins.
 
 **Window: code, an app, a scan report**
 
@@ -253,6 +256,14 @@ A badge in the bottom right corner says what happens to the object. One per icon
 <path fill="#00aa77" d="M23.7 44.3L30.7 37.3L22.4 36z"/>
 ```
 
+**Pause: on hold, an exception**
+
+```svg
+<circle cx="35.5" cy="35.5" r="12.5" fill="#141a28"/>
+<circle cx="35.5" cy="35.5" r="10.5" fill="#ffcc33"/>
+<path fill="none" stroke="#141a28" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round" d="M32.3 31.5v8M38.7 31.5v8"/>
+```
+
 **Undo: can be rolled back**
 
 ```svg
@@ -273,8 +284,8 @@ A badge in the bottom right corner says what happens to the object. One per icon
 
 Look at the PNG, not only at the check:
 
-- Would someone who doesn't know the policy name the object at 40px?
-- Can you tell it from its neighbors in the same category?
+- Would someone who doesn't know the plugin name the object at 40px?
+- Can you tell it from its neighbors on the sheet?
 - Does it look as large and as heavy as they do?
 - Is there anything you could leave out?
 

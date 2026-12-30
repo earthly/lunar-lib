@@ -1,30 +1,34 @@
 #!/usr/bin/env python3
-"""Validate the color icons of the policies.
+"""Validate the color icons of policies, collectors and catalogers.
 
-ai-context/policy-icons.md explains how to make one. A policy icon is either
+ai-context/plugin-icons.md explains how to make one. An icon is either
 
 - a logo: one color, with at least 3:1 contrast on the website's dark card, or
 - a picture: a 48x48 drawing that uses only the palette below, where every two
   colors that meet can be told apart.
 
+Plugins with the same name share one icon, such as the terraform policy and the
+terraform collector: the two files have to be identical.
+
 The rules about neighboring colors, size and position are measured on a rendered
 image, which needs resvg-py: `pip install resvg-py`. Line thickness and how many
-colors a picture uses aren't checked: look at the icon with policy_icon_sheet.py.
+colors a picture uses aren't checked: look at the icon with plugin_icon_sheet.py.
 
 Usage:
-    python scripts/validate_policy_icons.py [--self-test] [--no-render] [icon.svg ...]
+    python scripts/validate_plugin_icons.py [--self-test] [--no-render] [icon.svg ...]
 
 --no-render checks only the source: elements, colors, viewBox and file size.
 """
 
-import glob
 import re
 import struct
 import sys
+import tempfile
 import xml.etree.ElementTree as ET
 import zlib
+from pathlib import Path
 
-ICONS = "policies/*/assets/*.svg"
+KINDS = ("policies", "collectors", "catalogers")
 CARD = "#141a28"  # what the icon sits on; also the palette's ink
 
 # name: (color, family). Shades of one family may touch; other neighbors need MIN_NEIGHBOR.
@@ -279,6 +283,20 @@ def check_icon(text, measure=True):
     return kind, errors
 
 
+def find_icons(plugin="*", root=Path()):
+    return sorted(path for kind in KINDS for path in root.glob(f"{kind}/{plugin}/assets/*.svg"))
+
+
+def check_twins(path, root=Path()):
+    """A policy, a collector and a cataloger with the same name share one icon."""
+    data = Path(path).read_bytes()
+    twins = find_icons(Path(path).resolve().parts[-3], root)
+    different = [str(twin) for twin in twins if twin.read_bytes() != data]
+    if not different:
+        return []
+    return [f"not the same as {', '.join(different)}: plugins with the same name share one icon"]
+
+
 def picture(body, view="0 0 48 48"):
     return f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="{view}">{body}</svg>'
 
@@ -328,10 +346,27 @@ def self_test():
             failures.append(f"{label}: expected '{expected}', got {errors or '(no errors)'}")
         else:
             print(f"  OK  rejects: {label}")
+
+    with tempfile.TemporaryDirectory() as root:
+        icons = {}
+        for name, text in (("policies/a", "1"), ("collectors/a", "1"), ("catalogers/a", "2"), ("collectors/b", "2")):
+            icons[name] = Path(root, name, "assets", "icon.svg")
+            icons[name].parent.mkdir(parents=True)
+            icons[name].write_text(text)
+        for label, name, expected in (
+            ("an icon that differs from its namesake", "policies/a", 1),
+            ("an icon that differs from two namesakes", "catalogers/a", 2),
+            ("an icon without a namesake", "collectors/b", 0),
+        ):
+            found = "\n".join(check_twins(icons[name], Path(root))).count(".svg")
+            if found != expected:
+                failures.append(f"{label}: expected {expected} differing file(s), got {found}")
+            else:
+                print(f"  OK  {'rejects' if expected else 'accepts'}: {label}")
     if failures:
         print("\nSelf-test FAILED:\n" + "\n".join(failures))
         return 1
-    print(f"Self-test passed ({len(SELF_TEST_GOOD)} accepted, {len(SELF_TEST_BAD)} rejected).")
+    print(f"Self-test passed ({len(SELF_TEST_GOOD) + 1} accepted, {len(SELF_TEST_BAD) + 2} rejected).")
     return 0
 
 
@@ -347,15 +382,19 @@ def main():
     if "--self-test" in args:
         return self_test()
 
-    paths = [a for a in args if not a.startswith("--")] or sorted(glob.glob(ICONS))
+    paths = [a for a in args if not a.startswith("--")]
     if not paths:
-        print(f"No files matched {ICONS}: COPY policies into +lint in the Earthfile.")
-        return 1
+        empty = [kind for kind in KINDS if not list(Path().glob(f"{kind}/*/assets/*.svg"))]
+        if empty:
+            print(f"No icons in {', '.join(empty)}: COPY them into +lint in the Earthfile.")
+            return 1
+        paths = find_icons()
 
     failed, kinds = 0, {"logo": 0, "picture": 0}
     for path in paths:
         with open(path) as f:
             kind, errors = check_icon(f.read(), measure)
+        errors = errors + check_twins(path)
         if errors:
             failed += 1
             print(f"FAIL: {path}")
@@ -364,7 +403,7 @@ def main():
         else:
             kinds[kind] += 1
     if failed:
-        print(f"\n{failed} policy icon(s) need fixing. See ai-context/policy-icons.md.")
+        print(f"\n{failed} icon(s) need fixing. See ai-context/plugin-icons.md.")
         return 1
     print(f"OK: {kinds['logo']} logo(s) and {kinds['picture']} picture(s) validated.")
     return 0
