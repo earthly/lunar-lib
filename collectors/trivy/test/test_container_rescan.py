@@ -369,12 +369,14 @@ class LastPushFallbackTest(Base):
         self.assertEqual(scan["source"]["pushed_sha"], self.OLD_SHA)
 
     def test_a_commit_whose_command_names_no_ref_is_passed_over(self):
-        # The SQL filter is only a prefilter: a push with no resolvable ref is not a target.
+        # The SQL filter is only a prefilter: a push with no resolvable ref is not a
+        # target. The newest commit that has one wins over any older push.
         self.pushes(("f" * 40, ["docker buildx build --push ."]),
-                    (self.OLD_SHA, [f"docker buildx build --push -t {self.OLD_IMAGE} ."]))
+                    (self.OLD_SHA, [f"docker buildx build --push -t {self.OLD_IMAGE} ."]),
+                    ("c" * 40, ["docker push earthly/lunar-hub:main-cccccccc"]))
         _, log = self.run_script(dict(self.CRON_ENV))
         scan = self.collected(log, ".container_scan")
-        self.assertEqual(scan["image"], self.OLD_IMAGE)
+        self.assertEqual([i["image"] for i in scan["images"]], [self.OLD_IMAGE])
         self.assertEqual(scan["source"]["pushed_sha"], self.OLD_SHA)
 
     def test_a_latest_commit_that_pushed_needs_no_lookup(self):
@@ -434,10 +436,10 @@ class LastPushFallbackTest(Base):
         _, log = self.run_script(dict(self.CRON_ENV, LUNAR_VAR_CONTAINER_SCAN_HISTORY_SIZE="5"))
         self.assertEqual(self.collected(log, ".container_scan")["history"], [prior])
 
-    def test_the_component_name_is_escaped(self):
+    def test_the_lookup_reads_only_this_components_default_branch(self):
         self.run_script(dict(self.CRON_ENV, LUNAR_COMPONENT_ID="github.com/acme/o'brien"))
         with open(self.capture) as f:
-            self.assertIn("component_id = 'github.com/acme/o''brien'", f.read())
+            self.assertIn("component_id = 'github.com/acme/o''brien' AND pr IS NULL", f.read())
 
 
 class MultiImageTest(Base):

@@ -211,7 +211,6 @@ else
   last_pushed_commits() {
     local conn
     conn=$(lunar sql connection-string) || return 1
-    [ -n "$conn" ] || return 1
     PGCONNECT_TIMEOUT=10 PGOPTIONS='-c statement_timeout=30000' \
       psql "$conn" --no-align --tuples-only --quiet --field-separator=$'\t' -c "
         SELECT git_sha, cmds FROM (
