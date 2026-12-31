@@ -25,8 +25,8 @@ This policy reads from the following Component JSON paths:
 | Path | Type | Provided By |
 |------|------|-------------|
 | `.testing` | object | Any test collector (e.g., `golang`) |
-| `.testing.all_passing` | boolean | Collectors that parse test results (e.g., `java`) |
-| `.testing.runs` | array | Per-build results; when present, `passing` uses these instead of `all_passing` (e.g., `java`) |
+| `.testing.all_passing` | boolean | Collectors that parse test results (e.g., `golang`, `java`) |
+| `.testing.runs` | array | Per-build results; when present, `passing` uses these instead of `all_passing` (e.g., `golang`, `java`) |
 | `.testing.coverage` | object | Any coverage collector (e.g., `codecov`, `golang`) |
 | `.testing.coverage.percentage` | number | Coverage collectors that report percentage |
 
@@ -134,6 +134,8 @@ With `.testing.runs`, `passing` checks every build instead of the last one to fi
 ```
 
 **Failure message:** `"Tests are failing in CI / integration (1 of 10 failed). Check CI logs for test failure details."`
+
+A build can also fail without a failed test, and the message then gives that reason: Go packages that didn't build or run (`package_errors`), test output that stops early (`incomplete`), or the command's `exit_code`.
 
 On GitHub Actions every leg of a matrix job reports the same job name, so re-running one failed leg on its own replaces the other legs' results. Use **Re-run failed jobs**, which re-runs every failed leg together.
 

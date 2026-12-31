@@ -26,6 +26,16 @@ image:
     ARG VERSION=main
     SAVE IMAGE --push earthly/lunar-lib:golang-$VERSION
 
+test:
+    FROM python:3.12-alpine
+    # test-results.sh is bash and uses find/awk (busybox here, like a minimal CI
+    # runner). The tests stub `lunar` on PATH and count under gawk and mawk as well.
+    RUN apk add --no-cache bash gawk mawk
+    WORKDIR /workspace
+    COPY test-results.sh .
+    COPY --dir test .
+    RUN cd test && python -m unittest discover -v
+
 # Built from source: the release binaries ship the Go they were built with
 # (v2.13.2 and v2.15.0 both carry go1.27.0, with fixable criticals).
 golangci-lint-bin:

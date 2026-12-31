@@ -1,0 +1,24 @@
+FAIL	example.com/shop/missing [setup failed]
+FAIL	example.com/shop/broken [build failed]
+{"Time":"2026-12-31T18:53:16.907711765Z","Action":"run","Package":"example.com/shop/orders","Test":"TestPlace"}
+{"Time":"2026-12-31T18:53:16.907786642Z","Action":"output","Package":"example.com/shop/orders","Test":"TestPlace","Output":"=== RUN   TestPlace\n"}
+{"Time":"2026-12-31T18:53:16.90779236Z","Action":"output","Package":"example.com/shop/orders","Test":"TestPlace","Output":"=== PAUSE TestPlace\n"}
+{"Time":"2026-12-31T18:53:16.907795107Z","Action":"pause","Package":"example.com/shop/orders","Test":"TestPlace"}
+{"Time":"2026-12-31T18:53:16.907797695Z","Action":"run","Package":"example.com/shop/orders","Test":"TestCancel"}
+{"Time":"2026-12-31T18:53:16.907800441Z","Action":"output","Package":"example.com/shop/orders","Test":"TestCancel","Output":"=== RUN   TestCancel\n"}
+{"Time":"2026-12-31T18:53:16.90780342Z","Action":"output","Package":"example.com/shop/orders","Test":"TestCancel","Output":"=== PAUSE TestCancel\n"}
+{"Time":"2026-12-31T18:53:16.907805626Z","Action":"pause","Package":"example.com/shop/orders","Test":"TestCancel"}
+{"Time":"2026-12-31T18:53:16.90780809Z","Action":"cont","Package":"example.com/shop/orders","Test":"TestPlace"}
+{"Time":"2026-12-31T18:53:16.907810255Z","Action":"output","Package":"example.com/shop/orders","Test":"TestPlace","Output":"=== CONT  TestPlace\n"}
+{"Time":"2026-12-31T18:53:16.9078148Z","Action":"output","Package":"example.com/shop/orders","Test":"TestPlace","Output":"--- PASS: TestPlace (0.00s)\n"}
+{"Time":"2026-12-31T18:53:16.907817515Z","Action":"pass","Package":"example.com/shop/orders","Test":"TestPlace","Elapsed":0}
+{"Time":"2026-12-31T18:53:16.907820662Z","Action":"cont","Package":"example.com/shop/orders","Test":"TestCancel"}
+{"Time":"2026-12-31T18:53:16.907823042Z","Action":"output","Package":"example.com/shop/orders","Test":"TestCancel","Output":"=== CONT  TestCancel\n"}
+{"Time":"2026-12-31T18:53:16.907825857Z","Action":"output","Package":"example.com/shop/orders","Test":"TestCancel","Output":"--- PASS: TestCancel (0.00s)\n"}
+{"Time":"2026-12-31T18:53:16.907828107Z","Action":"pass","Package":"example.com/shop/orders","Test":"TestCancel","Elapsed":0}
+{"Time":"2026-12-31T18:53:16.907830448Z","Action":"output","Package":"example.com/shop/orders","Output":"PASS\n"}
+{"Time":"2026-12-31T18:53:16.907833083Z","Action":"output","Package":"example.com/shop/orders","Output":"ok  \texample.com/shop/orders\t(cached)\n"}
+{"Time":"2026-12-31T18:53:16.907836046Z","Action":"pass","Package":"example.com/shop/orders","Elapsed":0}
+{"Time":"2026-12-31T18:53:16.965122666Z","Action":"output","Package":"example.com/shop/testmain","Output":"no database\n"}
+{"Time":"2026-12-31T18:53:16.965360292Z","Action":"output","Package":"example.com/shop/testmain","Output":"FAIL\texample.com/shop/testmain\t0.003s\n"}
+{"Time":"2026-12-31T18:53:16.965371869Z","Action":"fail","Package":"example.com/shop/testmain","Elapsed":0.003}
