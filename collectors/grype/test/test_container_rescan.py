@@ -129,6 +129,8 @@ class Base(unittest.TestCase):
                 #!/bin/sh
                 printf 'PSQL: %s\\n' "$(printf '%s' "$*" | tr '\\n' ' ')" >> "$CAPTURE"
                 if [ -n "$PSQL_FAIL" ]; then echo "psql: error: connection refused" >&2; exit 2; fi
+                # A pgbouncer in front of the SQL API refuses these.
+                if [ -n "$PGOPTIONS" ]; then echo "FATAL: unsupported startup parameter in options" >&2; exit 2; fi
                 if [ -f "$MOCK_DIR/pushes.tsv" ]; then cat "$MOCK_DIR/pushes.tsv"; fi
                 """
             ),

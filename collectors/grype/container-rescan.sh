@@ -211,8 +211,9 @@ else
   last_pushed_commits() {
     local conn
     conn=$(lunar sql connection-string) || return 1
-    PGCONNECT_TIMEOUT=10 PGOPTIONS='-c statement_timeout=30000' \
-      psql "$conn" --no-align --tuples-only --quiet --field-separator=$'\t' -c "
+    # SET LOCAL, not PGOPTIONS: a pgbouncer in front of the SQL API refuses that.
+    PGCONNECT_TIMEOUT=10 psql "$conn" --no-align --tuples-only --quiet --field-separator=$'\t' \
+      --set ON_ERROR_STOP=1 --single-transaction -c "SET LOCAL statement_timeout = '30s'" -c "
         SELECT git_sha, cmds FROM (
           SELECT git_sha, \"timestamp\", component_json #> '{containers,native,docker,cicd,cmds}' AS cmds
           FROM public.components
