@@ -56,7 +56,7 @@ collectors/<name>/
 ├── lunar-collector.yml    # Plugin manifest
 ├── README.md              # Documentation
 └── assets/
-    └── <name>.svg         # Icon (black fill!)
+    └── <name>.svg         # Icon in color, see ai-context/plugin-icons.md
 ```
 
 Or for policies:
@@ -67,7 +67,7 @@ policies/<name>/
 ├── README.md              # Documentation
 ├── requirements.txt       # lunar-policy==0.2.2 (if Python)
 └── assets/
-    └── <name>.svg         # Icon (black fill!)
+    └── <name>.svg         # Icon in color, see ai-context/plugin-icons.md
 ```
 
 ### YAML manifest rules
@@ -91,13 +91,7 @@ Follow the template in `collector-README-template.md` or `policy-README-template
 
 ### SVG icon rules
 
-- **Must use `fill="black"`** — not white, not colored. The website converts to white automatically. Black is visible in GitHub PR diffs.
-- Source from [simple-icons](https://github.com/simple-icons/simple-icons) when possible:
-  ```bash
-  curl -sL "https://raw.githubusercontent.com/simple-icons/simple-icons/develop/icons/<name>.svg"
-  ```
-- Strip `<title>` tags and `role="img"`. Add `fill="black"` to all `<path>` elements.
-- Wrap in a clean `<svg xmlns="http://www.w3.org/2000/svg" viewBox="...">` container.
+The icon is in color. Follow [plugin-icons.md](../../ai-context/plugin-icons.md): a product gets its logo, anything else a small picture, and a plugin with the same name as a policy, collector or cataloger gets the same icon.
 
 ### Status: experimental vs beta
 

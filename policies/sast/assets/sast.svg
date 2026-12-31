@@ -1,21 +1,11 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64" fill="none">
-  <defs>
-    <mask id="code-mask">
-      <rect width="64" height="64" style="fill:white"/>
-      <path d="M58 33L58 47C58 54 47 58 47 58C47 58 36 54 36 47L36 33L47 28L58 33Z" fill="black"/>
-    </mask>
-  </defs>
-  <!-- Code file with shield cutout -->
-  <g mask="url(#code-mask)">
-    <rect x="8" y="4" width="38" height="50" rx="3" fill="none" stroke="black" stroke-width="2"/>
-    <!-- Code brackets -->
-    <path d="M20 18L14 26L20 34" stroke="black" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
-    <path d="M34 18L40 26L34 34" stroke="black" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
-    <!-- Code lines -->
-    <rect x="14" y="40" width="22" height="2.5" rx="1" fill="black" fill-opacity="0.5"/>
-    <rect x="14" y="46" width="14" height="2.5" rx="1" fill="black" fill-opacity="0.5"/>
-  </g>
-  <!-- Shield badge -->
-  <path d="M58 33L58 47C58 54 47 58 47 58C47 58 36 54 36 47L36 33L47 28L58 33Z" fill="none" stroke="black" stroke-width="2"/>
-  <path d="M43 44L46 47L52 40" stroke="black" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48">
+  <rect x="1" y="2" width="44" height="37" rx="4" fill="#f0f2f5"/>
+  <path fill="#0099bb" d="M1 12v-6a4 4 0 0 1 4-4h36a4 4 0 0 1 4 4v6z"/>
+  <circle cx="7" cy="7" r="1.8" fill="#f0f2f5"/>
+  <circle cx="13" cy="7" r="1.8" fill="#f0f2f5"/>
+  <path fill="none" stroke="#141a28" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round" d="M13 19l-6 6 6 6M20 17.5l-3.5 15"/>
+  <path fill="none" stroke="#141a28" stroke-width="9.5" stroke-linecap="round" stroke-linejoin="round" d="M38.5 38.5l4.5 4.5"/>
+  <circle cx="32" cy="32" r="13.5" fill="#141a28"/>
+  <path fill="none" stroke="#ffcc33" stroke-width="5" stroke-linecap="round" stroke-linejoin="round" d="M39 39l4.3 4.3"/>
+  <circle cx="32" cy="32" r="9" fill="none" stroke="#ffcc33" stroke-width="4"/>
 </svg>

@@ -1,16 +1,7 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64" fill="none">
-  <!-- Globe with magnifying glass over a document -->
-  <circle cx="28" cy="28" r="18" stroke="black" stroke-width="2.5" fill="none"/>
-  <ellipse cx="28" cy="28" rx="18" ry="7" stroke="black" stroke-width="1.5" fill="none"/>
-  <path d="M28 10 V46" stroke="black" stroke-width="1.5"/>
-  <path d="M10 28 H46" stroke="black" stroke-width="1.5"/>
-  <path d="M13.5 18 Q28 22 42.5 18" stroke="black" stroke-width="1.2" fill="none"/>
-  <path d="M13.5 38 Q28 34 42.5 38" stroke="black" stroke-width="1.2" fill="none"/>
-  <!-- Magnifying glass -->
-  <circle cx="42" cy="42" r="10" stroke="black" stroke-width="2.5" fill="none"/>
-  <line x1="49" y1="49" x2="60" y2="60" stroke="black" stroke-width="3" stroke-linecap="round"/>
-  <!-- Document lines inside magnifier -->
-  <line x1="36" y1="39" x2="48" y2="39" stroke="black" stroke-width="1.5" stroke-linecap="round"/>
-  <line x1="36" y1="42" x2="46" y2="42" stroke="black" stroke-width="1.5" stroke-linecap="round"/>
-  <line x1="36" y1="45" x2="44" y2="45" stroke="black" stroke-width="1.5" stroke-linecap="round"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48">
+  <circle cx="22" cy="22" r="20.5" fill="#0099bb"/>
+  <path fill="none" stroke="#141a28" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" d="M2 15.5h40M2 28.5h40"/>
+  <ellipse cx="22" cy="22" rx="9" ry="20.5" fill="none" stroke="#141a28" stroke-width="2.6"/>
+  <path fill="#ffcc33" stroke="#141a28" stroke-width="3" stroke-linejoin="round" d="M35 48c-6.5-6.5-11-11.5-11-17a11 11 0 0 1 22 0c0 5.5-4.5 10.5-11 17z"/>
+  <circle cx="35" cy="31" r="4" fill="#141a28"/>
 </svg>

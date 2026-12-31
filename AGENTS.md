@@ -16,6 +16,7 @@ Run these from the repo root. They need Docker and Earthly 0.8.
 
 - Collector or policy change: the testing steps and checklist in [implementation.md](.ai-implementation/phases/implementation.md) are complete. In short: `+lint`, `+test` and `+all` are green in CI, and the `lunar collector dev` / `lunar policy dev` runs cover data present, no data and missing config for a collector, and pass, fail, skip and edge cases for a policy.
 - Cataloger change: `earthly +lint`, the plugin's `+test` where it has one and `earthly +all` where it has an image target pass, and a run on cronos shows its writes in the Catalogers UI ([implementation.md](.ai-implementation/phases/implementation.md)).
+- Icon change on a policy, collector or cataloger: `scripts/validate_plugin_icons.py` passes (it runs without Docker), and you have looked at the icon on the sheet ([plugin-icons.md](ai-context/plugin-icons.md)).
 - Probe change: `earthly +lint` and the probe's `+test`, where it has one, pass, and a local transcript or screenshot shows the probe firing ([PROBE-PLAYBOOK-AI.md](.ai-implementation/PROBE-PLAYBOOK-AI.md)).
 - Docs change: `earthly +lint` passes, and you have checked by hand that every relative link you touched resolves. `+lint` doesn't read AGENTS.md or `.ai-implementation/`, and in `ai-context/` it checks only the `include:` lists.
 - Any plugin PR: the evidence is posted on the PR (Step 8 of [implementation.md](.ai-implementation/phases/implementation.md)). A probe PR posts its transcript or screenshot instead and has no cronos steps.
@@ -54,6 +55,7 @@ Run these from the repo root. They need Docker and Earthly 0.8.
 - Before starting or picking up a plugin PR: read [LUNAR-PLUGIN-PLAYBOOK-AI.md](.ai-implementation/LUNAR-PLUGIN-PLAYBOOK-AI.md), including its Common Mistakes, then the doc in [phases/](.ai-implementation/phases/) for your current phase (`spec.md`, `implementation.md`, `impl-review.md` or `merge.md`). Where the lunar-probe hooks are installed, the `phase-guidance` probe in [.lunar/probes.yml](.lunar/probes.yml) points you to it.
 - Before writing or changing a collector: read [collector-reference.md](ai-context/collector-reference.md).
 - Before writing or changing a policy: read [policy-reference.md](ai-context/policy-reference.md).
+- Before adding or changing the icon of a policy, collector or cataloger: read [plugin-icons.md](ai-context/plugin-icons.md). These icons are in color; probe icons are one color.
 - Before writing or changing a cataloger: read [cataloger-reference.md](ai-context/cataloger-reference.md). When it syncs from an external API, a database, a central catalog repo or a GitHub org, augments components, aggregates sources or classifies from Component JSON, also read [cataloger-patterns.md](ai-context/cataloger-patterns.md).
 - Before authoring under `probes/<name>/`: read [PROBE-PLAYBOOK-AI.md](.ai-implementation/PROBE-PLAYBOOK-AI.md) together with the main playbook.
 - Before deciding what a collector writes or where a policy reads it: read [conventions.md](ai-context/component-json/conventions.md).

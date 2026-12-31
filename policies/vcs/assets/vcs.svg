@@ -1,8 +1,7 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-  <!-- Git branching icon -->
-  <circle cx="6" cy="6" r="2"/>
-  <circle cx="18" cy="6" r="2"/>
-  <circle cx="6" cy="18" r="2"/>
-  <line x1="6" y1="8" x2="6" y2="16"/>
-  <path d="M6 8c0 4 12 4 12-2"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48">
+  <path fill="#0099bb" d="M24 1.5l19 6.8v14C43 34 35.5 42.5 24 46.5 12.5 42.5 5 34 5 22.3v-14z"/>
+  <path fill="none" stroke="#f0f2f5" stroke-width="3.8" stroke-linecap="round" stroke-linejoin="round" d="M17 16v17M31 18c0 7-14 5-14 11"/>
+  <circle cx="17" cy="14" r="4" fill="#f0f2f5"/>
+  <circle cx="17" cy="34" r="4" fill="#f0f2f5"/>
+  <circle cx="31" cy="16" r="4" fill="#f0f2f5"/>
 </svg>

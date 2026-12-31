@@ -1,26 +1,8 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64" fill="none">
-  <defs>
-    <mask id="ctr-mask">
-      <rect width="64" height="64" style="fill:white"/>
-      <path d="M56 29L56 43C56 51 45 56 45 56C45 56 34 51 34 43L34 29L45 24L56 29Z" fill="black"/>
-    </mask>
-  </defs>
-  <!-- Container with shield cutout -->
-  <g mask="url(#ctr-mask)">
-    <!-- Top face (filled to give bold 3D presence) -->
-    <path d="M4 20L18 24L56 16L42 12L4 20Z" fill="black"/>
-    <!-- Outline -->
-    <path d="M4 20L42 12L56 16L56 42L18 50L4 46L4 20Z" fill="none" stroke="black" stroke-width="2" stroke-linejoin="round"/>
-    <path d="M4 20L18 24L56 16" fill="none" stroke="black" stroke-width="2" stroke-linejoin="round"/>
-    <path d="M18 24L18 50" stroke="black" stroke-width="2"/>
-    <!-- Corrugated ridges -->
-    <path d="M24 25L24 48" stroke="black" stroke-width="1" opacity="0.4"/>
-    <path d="M30 24L30 46" stroke="black" stroke-width="1" opacity="0.4"/>
-    <path d="M36 22.5L36 44.5" stroke="black" stroke-width="1" opacity="0.4"/>
-    <path d="M42 21L42 43" stroke="black" stroke-width="1" opacity="0.4"/>
-    <path d="M48 20L48 41" stroke="black" stroke-width="1" opacity="0.4"/>
-  </g>
-  <!-- Shield badge -->
-  <path d="M56 29L56 43C56 51 45 56 45 56C45 56 34 51 34 43L34 29L45 24L56 29Z" fill="none" stroke="black" stroke-width="2"/>
-  <path d="M41 40L44 43L50 36" stroke="black" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48">
+  <rect x="1" y="3" width="44" height="31" rx="3" fill="#0099bb"/>
+  <path fill="none" stroke="#007390" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" d="M9 9v19M16.5 9v19M24 9v19M31.5 9v19M39 9v19"/>
+  <path fill="none" stroke="#141a28" stroke-width="9.5" stroke-linecap="round" stroke-linejoin="round" d="M38.5 38.5l4.5 4.5"/>
+  <circle cx="32" cy="32" r="13.5" fill="#141a28"/>
+  <path fill="none" stroke="#ffcc33" stroke-width="5" stroke-linecap="round" stroke-linejoin="round" d="M39 39l4.3 4.3"/>
+  <circle cx="32" cy="32" r="9" fill="none" stroke="#ffcc33" stroke-width="4"/>
 </svg>

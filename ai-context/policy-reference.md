@@ -1094,7 +1094,7 @@ landing_page:
     configurations and ensures DEF compliance.
   category: "security-and-compliance" # Required: See categories below
   status: "stable"                    # Required: stable|beta|experimental|deprecated
-  icon: "assets/my-icon.svg"          # Required: Path relative to plugin directory
+  icon: "assets/my-icon.svg"          # Required: Path relative to plugin directory. In color, see plugin-icons.md
   
   # Required collectors - policies MUST specify at least one
   requires:
@@ -1141,7 +1141,7 @@ inputs:
 | `landing_page.long_description` | Yes | Marketing description, max 300 chars, used for hero + meta |
 | `landing_page.category` | Yes | One of the 6 valid categories (see below) |
 | `landing_page.status` | Yes | `stable`, `beta`, `experimental`, or `deprecated` |
-| `landing_page.icon` | Yes | Path to SVG icon relative to plugin directory (file must exist) |
+| `landing_page.icon` | Yes | Path to SVG icon relative to plugin directory (file must exist). [plugin-icons.md](plugin-icons.md) explains how to make one |
 | `landing_page.requires[]` | Yes | Array of required collectors (`slug`, `type: collector`, `reason` max 80 chars) |
 | `landing_page.related[]` | No | Array of related plugins (`slug`, `type`, `reason` max 80 chars) |
 | `policies[].keywords` | Yes | Array of SEO keywords for this sub-policy (at least 1) |

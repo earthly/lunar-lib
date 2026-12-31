@@ -1,17 +1,8 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64" fill="none">
-  <!-- Certificate body -->
-  <rect x="8" y="2" width="48" height="32" rx="2" fill="none" stroke="black" stroke-width="2"/>
-  <!-- Title line -->
-  <line x1="20" y1="10" x2="44" y2="10" stroke="black" stroke-width="2" opacity="0.6"/>
-  <!-- Body lines -->
-  <line x1="16" y1="16" x2="48" y2="16" stroke="black" stroke-width="1.2" opacity="0.4"/>
-  <line x1="16" y1="22" x2="48" y2="22" stroke="black" stroke-width="1.2" opacity="0.4"/>
-  <line x1="22" y1="28" x2="42" y2="28" stroke="black" stroke-width="1.2" opacity="0.4"/>
-  <!-- Seal circle -->
-  <circle cx="42" cy="46" r="10" fill="none" stroke="black" stroke-width="2"/>
-  <!-- Star inside seal -->
-  <polygon points="42,38.5 44,43 48.5,43.5 45,46.5 46,51 42,48.5 38,51 39,46.5 35.5,43.5 40,43" fill="black"/>
-  <!-- Ribbon tails -->
-  <path d="M34 53 L29 62 L36 58" stroke="black" stroke-width="2" fill="none" stroke-linejoin="round"/>
-  <path d="M50 53 L55 62 L48 58" stroke="black" stroke-width="2" fill="none" stroke-linejoin="round"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48">
+  <path fill="#f0f2f5" d="M4 5a4 4 0 0 1 4-4h19l11 11v31a4 4 0 0 1-4 4H8a4 4 0 0 1-4-4z"/>
+  <path fill="#ccd0da" d="M27 1l11 11H29a2 2 0 0 1-2-2z"/>
+  <path fill="none" stroke="#141a28" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" d="M11 14h9M11 21.5h20M11 29h10M11 36.5h8"/>
+  <circle cx="36" cy="36" r="12" fill="#141a28"/>
+  <circle cx="36" cy="36" r="10" fill="#00aa77"/>
+  <path fill="none" stroke="#f0f2f5" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round" d="M31.5 36.3l3.2 3.2 6-6.6"/>
 </svg>

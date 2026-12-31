@@ -1,21 +1,8 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64" fill="none">
-  <defs>
-    <!-- Mask to cut out the circle area from the document -->
-    <mask id="doc-mask">
-      <rect width="64" height="64" style="fill:white"/>
-      <circle cx="48" cy="48" r="14" fill="black"/>
-    </mask>
-  </defs>
-  <!-- Document with circle cutout -->
-  <g mask="url(#doc-mask)">
-    <rect x="12" y="4" width="40" height="52" rx="3" fill="none" stroke="black" stroke-width="2"/>
-    <!-- Code lines -->
-    <rect x="18" y="14" width="20" height="2.5" rx="1.25" fill="black" fill-opacity="0.8"/>
-    <rect x="18" y="21" width="28" height="2.5" rx="1.25" fill="black" fill-opacity="0.5"/>
-    <rect x="18" y="28" width="16" height="2.5" rx="1.25" fill="black" fill-opacity="0.5"/>
-    <rect x="18" y="35" width="24" height="2.5" rx="1.25" fill="black" fill-opacity="0.5"/>
-  </g>
-  <!-- Checkmark circle (lint passed indicator) -->
-  <circle cx="48" cy="48" r="12" fill="none" stroke="black" stroke-width="2"/>
-  <path d="M43 48 L46 51 L53 44" stroke="black" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48">
+  <rect x="2" y="4" width="44" height="40" rx="4" fill="#f0f2f5"/>
+  <path fill="#0099bb" d="M2 14v-6a4 4 0 0 1 4-4h36a4 4 0 0 1 4 4v6z"/>
+  <circle cx="8" cy="9" r="1.8" fill="#f0f2f5"/>
+  <circle cx="14" cy="9" r="1.8" fill="#f0f2f5"/>
+  <path fill="none" stroke="#141a28" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" d="M9 21h13M27 21h12M9 28h22M9 36.5h8"/>
+  <path fill="none" stroke="#ff6465" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" d="M22 37.5l3-3 3.5 3.5 3.5-3.5 3.5 3.5 3-3"/>
 </svg>

@@ -183,9 +183,12 @@ it's a sharp tool. The headline traps:
 
 ### SVG icons
 
+Policies, collectors and catalogers have icons in color: [plugin-icons.md](../ai-context/plugin-icons.md) explains how to make one. Probe icons are one color: see [PROBE-PLAYBOOK-AI.md](PROBE-PLAYBOOK-AI.md).
+
 | Mistake | Why it's wrong | Fix |
 |---------|---------------|-----|
-| Using `fill="white"` or colored fills | White is invisible on GitHub's white PR diff background. Reviewers can't see the icon. | Use `fill="black"`. The website converts to white automatically. |
+| Using `fill="black"`, or no fill, on a policy, collector or cataloger | Black can't be seen on the website's dark cards. | Use the brand's color for a logo, and the palette for a picture. |
+| Drawing a new icon for a plugin that has a namesake | The terraform policy and the terraform collector would look like two different things. | Copy the namesake's icon file. |
 | Solid background rectangles | Appears as a flat rectangle on the website's dark background. | Use transparent background (no `<rect>` filling the viewBox). |
 | Leaving `<title>` tags and `role="img"` | Unnecessary metadata that bloats the SVG. | Strip them. |
 
