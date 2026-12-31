@@ -5,6 +5,11 @@ VERSION 0.8
 # (No image: target — the terraform policy runs on the shared base image.)
 test:
     FROM python:3.12-alpine
+    # The hcl2json the terraform collector ships, so fixtures written as HCL
+    # are parsed into exactly the shapes production data has.
+    # renovate: datasource=github-releases depName=tmccombs/hcl2json extractVersion=^v(?<version>.*)$
+    ARG HCL2JSON_VERSION=0.6.9
+    COPY (../../collectors/terraform+hcl2json-bin/hcl2json --HCL2JSON_VERSION=$HCL2JSON_VERSION) /usr/local/bin/hcl2json
     WORKDIR /workspace
     COPY requirements.txt .
     RUN pip install --no-cache-dir -r requirements.txt

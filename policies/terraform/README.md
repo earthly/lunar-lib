@@ -17,6 +17,7 @@ This policy provides the following guardrails (use `include` to select a subset)
 | `remote-backend` | Remote backend configured | No `terraform { backend {} }` block found |
 | `opentofu-state-encryption` | OpenTofu state encryption configured and enforced | No `terraform { encryption {} }` block, or `state.enforced` is not `true` |
 | `min-provider-versions` | Providers meet minimum version requirements | Provider version constraint below required minimum |
+| `allowed-resource-types` | Only allowed resource types are declared | A `resource` whose type matches nothing in `allowed_resource_types` (skipped until set) |
 
 The checks below are AWS resource security guardrails relevant to SOC 2 (tagged with the `soc2` keyword). Each is individually includable — a future SOC 2 starter-pack can bundle them all:
 
@@ -55,8 +56,28 @@ The checks below are AWS resource security guardrails relevant to SOC 2 (tagged 
 | `aws-lambda-not-public` | Lambda functions are not publicly invokable | `principal = "*"` permission without source scope, or function URL with `authorization_type = NONE` |
 | `aws-cloudtrail-log-file-validation` | CloudTrail validates log-file integrity | Trail without `enable_log_file_validation = true` |
 | `aws-cloudtrail-kms-encryption` | CloudTrail logs encrypted with KMS | Trail without `kms_key_id` |
+| `aws-s3-versioning-enabled` | S3 buckets have versioning enabled | Bucket with no `aws_s3_bucket_versioning` set to `Enabled` (or inline `versioning`, or Object Lock) |
+| `aws-s3-deny-insecure-transport` | S3 bucket policies deny non-TLS requests | Bucket policy missing a Deny of `s3:*` to `"*"` when `aws:SecureTransport` is `false` |
+| `aws-s3-abort-incomplete-multipart` | S3 buckets abort incomplete multipart uploads | No enabled, bucket-wide lifecycle rule with `abort_incomplete_multipart_upload` |
+| `aws-s3-object-lock-enabled` | Designated S3 buckets have Object Lock enabled | A bucket matching `object_lock_buckets` without Object Lock (skipped until set) |
+| `aws-dynamodb-deletion-protection` | DynamoDB tables have deletion protection | Table or replica without `deletion_protection_enabled = true` |
+| `aws-secretsmanager-rotation-enabled` | Secrets Manager secrets have rotation configured | Secret with no `aws_secretsmanager_secret_rotation` carrying `rotation_rules` |
+| `aws-secretsmanager-block-public-policy` | Secrets Manager resource policies block public access | Secret policy without `block_public_policy = true`, or an inline `policy` on the secret |
+| `aws-iam-no-wildcard-actions` | IAM policies grant no wildcard actions | Allow of `*` or `service:*`, or Allow with `NotAction` |
+| `aws-iam-passrole-scoped` | `iam:PassRole` is scoped to specific roles | `iam:PassRole` allowed on `*`, on every role (`role/*`), or through `NotResource` |
 
 The load balancer checks also read Kubernetes Ingresses the AWS Load Balancer Controller manages (`kubernetes_ingress_v1` / `kubernetes_ingress`). Ingresses that share an `alb.ingress.kubernetes.io/group.name` are one ALB, and the scheme defaults to `internal`. Annotations written as `merge(local.<name>, {...})` are resolved against the module's `locals`; a value the policy can't resolve statically never fails a check.
+
+### How conditions and policy documents are read
+
+These rules cover `aws-s3-versioning-enabled`, `aws-s3-deny-insecure-transport`, `aws-s3-abort-incomplete-multipart`, `aws-s3-object-lock-enabled`, `aws-dynamodb-deletion-protection`, both `aws-secretsmanager-*` checks, `aws-iam-no-wildcard-actions` and `aws-iam-passrole-scoped`.
+
+- **Split and inline S3 settings both count.** `aws_s3_bucket_versioning`, `aws_s3_bucket_policy` and the like are matched to their bucket by reference, by bucket name, or through `for_each` over the bucket, within one directory (Terraform module).
+- **A resource with `count = 0` or an empty `for_each` is ignored**, including by `allowed-resource-types`. When a setting sits behind a condition its bucket or secret doesn't share (`count = var.versioning ? 1 : 0`), the check reports `SKIPPED` with an `UNVERIFIED` message, unless something else fails.
+- **Policy documents** are read from heredoc JSON, `jsonencode()`, `aws_iam_policy_document` (including `source_policy_documents` and `override_policy_documents`) and locals.
+- **Values only Terraform can evaluate**, such as `file()` or a variable, never fail the IAM checks. The checks that require a setting fail and say why.
+- **IAM checks cover permission policies**: `aws_iam_policy`, role, user and group policies, and `inline_policy`. They skip trust policies, policies used only as a permissions boundary, and AWS-managed policies, whose documents aren't in the repository.
+- **`allowed-resource-types` checks `resource` blocks**, so it can't see resources inside a module sourced from outside the repository.
 
 ## Required Data
 
@@ -87,6 +108,7 @@ policies:
       - module-versions-pinned
       - remote-backend
       - min-provider-versions
+      - allowed-resource-types
       - aws-alb-waf-enabled
       - aws-cloudtrail-multi-region
       - aws-security-group-no-public-postgres
@@ -121,9 +143,23 @@ policies:
       - aws-cloudtrail-kms-encryption
       - aws-tls-policy-approved
       - aws-stateful-backup-configured
+      - aws-s3-versioning-enabled
+      - aws-s3-deny-insecure-transport
+      - aws-s3-abort-incomplete-multipart
+      - aws-s3-object-lock-enabled
+      - aws-dynamodb-deletion-protection
+      - aws-secretsmanager-rotation-enabled
+      - aws-secretsmanager-block-public-policy
+      - aws-iam-no-wildcard-actions
+      - aws-iam-passrole-scoped
     # with:
     #   required_backend_types: "s3,gcs,remote"  # Restrict allowed backend types
     #   min_provider_versions: '{"aws": "5.0", "random": "3.0"}'  # Enforce minimum versions
+    #   allowed_resource_types: |
+    #     aws_s3_*            # S3 buckets and their split configuration resources
+    #     aws_dynamodb_table
+    #   object_lock_buckets: |
+    #     *audit*             # glob on the resource name, bucket or bucket_prefix
 ```
 
 ### S3 access-logging evaluation limits

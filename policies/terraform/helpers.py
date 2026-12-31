@@ -121,15 +121,14 @@ def as_blocks(value):
     return []
 
 
-def iter_resources(native_files_node, *rtypes):
-    """Yield ``(rtype, name, config)`` for every resource of the given types.
+def hcl_files(native_files_node):
+    """Yield ``(module, hcl)`` for every parsed file.
 
-    With no ``rtypes`` it yields every resource. Each ``config`` is a dict of
-    one resource instance's attributes/blocks.
+    ``module`` is the file's directory: Terraform evaluates every file in a
+    directory as one module, so that is the scope a reference resolves in.
     """
     if not native_files_node.exists():
         return
-    want = set(rtypes)
     for f in native_files_node:
         hcl = f.get_node(".hcl")
         if not hcl.exists():
@@ -137,6 +136,14 @@ def iter_resources(native_files_node, *rtypes):
         raw = hcl.get_value()
         if not isinstance(raw, dict):
             continue
+        path = f.get_value_or_default(".path", "")
+        yield posixpath.dirname(path if isinstance(path, str) else ""), raw
+
+
+def _declared_resources(native_files_node, *rtypes):
+    """Yield ``(module, rtype, name, config)`` for every declared resource."""
+    want = set(rtypes)
+    for module, raw in hcl_files(native_files_node):
         resources = raw.get("resource", {})
         if not isinstance(resources, dict):
             continue
@@ -147,7 +154,56 @@ def iter_resources(native_files_node, *rtypes):
                 continue
             for name, configs in named.items():
                 for cfg in as_blocks(configs):
-                    yield rtype, name, cfg
+                    yield module, rtype, name, cfg
+
+
+def resource_presence(cfg):
+    """Literal instance presence, or None when source HCL needs evaluation."""
+    if "count" in cfg and "for_each" in cfg:
+        return None
+    if "count" in cfg:
+        count = cfg["count"]
+        if type(count) is int and count >= 0:
+            return count > 0
+        return None
+    if "for_each" in cfg:
+        instances = cfg["for_each"]
+        if isinstance(instances, dict) and not any("${" in key for key in instances):
+            return bool(instances)
+        return None
+    return True
+
+
+def iter_module_resources(native_files_node, *rtypes):
+    """Yield ``(module, rtype, name, config)`` for every resource of the given types.
+
+    A literal ``count = 0`` or empty ``for_each`` creates nothing, so that
+    resource is left out: it needs no setting and provides none.
+
+    Correlate resources within one ``module`` only. Root modules for different
+    environments routinely reuse names (``aws_s3_bucket.this``), and matching
+    across them lets one environment's configuration vouch for another's.
+    """
+    for resource in _declared_resources(native_files_node, *rtypes):
+        if resource_presence(resource[3]) is not False:
+            yield resource
+
+
+def address(module, rtype, name, suffix=""):
+    """``rtype.name`` for a message, naming the directory outside the root so
+    two environments' ``aws_s3_bucket.state`` can be told apart."""
+    label = "{}.{}{}".format(rtype, name, suffix)
+    return "{} ({})".format(label, module) if module else label
+
+
+def iter_resources(native_files_node, *rtypes):
+    """Yield ``(rtype, name, config)`` for every resource of the given types.
+
+    With no ``rtypes`` it yields every resource. Each ``config`` is a dict of
+    one resource instance's attributes/blocks.
+    """
+    for _, rtype, name, cfg in _declared_resources(native_files_node, *rtypes):
+        yield rtype, name, cfg
 
 
 def has_resource(native_files_node, *rtypes):
@@ -292,6 +348,119 @@ def truthy(value):
     if isinstance(value, str):
         return value.strip().lower() == "true"
     return bool(value)
+
+
+def is_interpolated(value):
+    """True if an hcl2json string holds an expression Terraform would evaluate.
+
+    hcl2json keeps the escapes ``$${`` and ``%%{`` verbatim, so they are
+    literal text (an IAM policy variable such as ``$${aws:username}``), not
+    interpolation.
+    """
+    if not isinstance(value, str):
+        return False
+    text = value.replace("$${", "").replace("%%{", "")
+    return "${" in text or "%{" in text
+
+
+def correlates(value, rtype, name, literal_names=(), same_instances=False):
+    """True if an argument such as ``bucket`` points at ``rtype.name``.
+
+    A reference (``aws_s3_bucket.logs.id``) matches, and so does a string equal
+    to one of the resource's own names (``bucket = "acme-logs"`` on both). A
+    name built from ``each.`` or ``count.`` means the same thing in both only if
+    they have the same ``for_each`` or ``count`` (``same_instances``).
+    """
+    if references(value, rtype, name):
+        return True
+    return (
+        isinstance(value, str) and value != "" and value in literal_names
+        and (same_instances or re.search(r"(?<![\w.])(each|count|self)\.", value) is None)
+    )
+
+
+def points_at(cfg, attr, rtype, name, literal_names=(), same_instances=False):
+    """True if ``cfg[attr]`` points at ``rtype.name``, as ``correlates`` does,
+    or through one instance per bucket: ``for_each = aws_s3_bucket.logs`` (or a
+    ``for`` expression over it) with ``bucket = each.value.id``.
+    """
+    value = cfg.get(attr)
+    if correlates(value, rtype, name, literal_names, same_instances):
+        return True
+    return isinstance(value, str) and "each." in value and _mentions(cfg.get("for_each"), rtype, name)
+
+
+def _mentions(value, rtype, name):
+    return isinstance(value, str) and re.search(
+        r"(?<![\w.-]){}\.{}(?![\w-])".format(re.escape(rtype), re.escape(name)), value) is not None
+
+
+def attached_to(candidates, attr, target, literal_names=()):
+    """Yield ``(name, config, certain)`` for each candidate whose ``attr`` points
+    at ``target``, both as ``iter_module_resources`` tuples.
+
+    ``certain`` is False when the candidate has a ``count`` or ``for_each`` that
+    could leave the target without it: one that needs Terraform to evaluate, and
+    is neither the target's own condition nor written in terms of the target.
+    """
+    module, rtype, name, cfg = target
+    for m, _, cname, ccfg in candidates:
+        same_instances = any(key in ccfg and ccfg[key] == cfg.get(key) for key in ("count", "for_each"))
+        if m != module or not points_at(ccfg, attr, rtype, name, literal_names, same_instances):
+            continue
+        yield cname, ccfg, resource_presence(ccfg) is True or same_instances or any(
+            _mentions(ccfg.get(key), rtype, name) for key in ("count", "for_each"))
+
+
+def report(c, failures, setting, unverified):
+    """Record one failure per message, then the resources whose ``setting``
+    depends on a condition we can't evaluate.
+
+    Those skip the check, as in aws-s3-access-logging. ``c.skip`` clears earlier
+    failures, so next to a failure they are reported as one more.
+    """
+    for message in failures:
+        c.fail(message)
+    if unverified:
+        message = (
+            "UNVERIFIED: {} for {} comes from a resource whose count or for_each only "
+            "Terraform can evaluate.".format(setting, ", ".join(unverified)))
+        if failures:
+            c.fail(message)
+        else:
+            c.skip(message)
+
+
+def dynamic_blocks(cfg, key):
+    """``dynamic "<key>"`` blocks: their content is generated at plan time."""
+    dynamic = cfg.get("dynamic")
+    return as_blocks(dynamic.get(key)) if isinstance(dynamic, dict) else []
+
+
+def not_true_reason(cfg, attr):
+    """Why ``cfg[attr]`` is not a literal ``true``, for a failure message."""
+    if attr not in cfg:
+        return "does not set {}".format(attr)
+    value = cfg[attr]
+    if is_interpolated(value):
+        return "sets {} to an expression that is not a literal value".format(attr)
+    if isinstance(value, bool):
+        value = "true" if value else "false"
+    return "sets {} = {}".format(attr, value)
+
+
+def parse_list_input(raw):
+    """Split a list input on newlines and commas; ``#`` comments out the rest
+    of its line, so a rationale can sit next to its entry. Comments are
+    stripped per line first so a comma inside one is not read as a separator.
+    """
+    items = []
+    for line in str(raw or "").splitlines():
+        for part in line.split("#", 1)[0].split(","):
+            part = part.strip()
+            if part:
+                items.append(part)
+    return items
 
 
 _WORLD_V4 = "0.0.0.0/0"

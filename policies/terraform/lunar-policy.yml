@@ -55,6 +55,13 @@ policies:
     mainPython: min_provider_versions.py
     keywords: ["terraform", "providers", "minimum version", "security", "semver"]
 
+  - name: allowed-resource-types
+    description: |
+      Fails on any resource whose type is not in `allowed_resource_types`.
+      Skipped until that input is set.
+    mainPython: allowed_resource_types.py
+    keywords: ["terraform", "resource types", "allow-list", "scope", "governance"]
+
   # --- AWS infrastructure security checks (SOC 2-relevant; tagged via the soc2 keyword) ---
   # Each reads the same parsed Terraform HCL as the checks above and is
   # individually includable. A future SOC 2 starter-pack can bundle them.
@@ -339,6 +346,70 @@ policies:
     mainPython: aws_stateful_backup_configured.py
     keywords: ["backup", "point in time recovery", "pitr", "rds retention", "efs backup", "disaster recovery", "resilience"]
 
+  - name: aws-s3-versioning-enabled
+    description: |
+      Requires S3 buckets to have versioning enabled, so overwritten or deleted
+      objects can be recovered. Object Lock counts, since it turns versioning on.
+    mainPython: aws_s3_versioning_enabled.py
+    keywords: ["s3", "versioning", "data protection", "recovery", "bucket", "soc2"]
+
+  - name: aws-s3-deny-insecure-transport
+    description: |
+      Requires each S3 bucket's policy to deny s3:* to all principals when
+      aws:SecureTransport is false, so data is never sent without TLS.
+    mainPython: aws_s3_deny_insecure_transport.py
+    keywords: ["s3", "bucket policy", "tls", "securetransport", "encryption in transit", "soc2"]
+
+  - name: aws-s3-abort-incomplete-multipart
+    description: |
+      Requires each S3 bucket to have an enabled, bucket-wide lifecycle rule that
+      aborts incomplete multipart uploads.
+    mainPython: aws_s3_abort_incomplete_multipart.py
+    keywords: ["s3", "lifecycle", "multipart upload", "storage cost", "bucket", "soc2"]
+
+  - name: aws-s3-object-lock-enabled
+    description: |
+      Requires S3 Object Lock on the buckets `object_lock_buckets` names.
+      Skipped until that input is set.
+    mainPython: aws_s3_object_lock_enabled.py
+    keywords: ["s3", "object lock", "worm", "immutable storage", "retention", "soc2"]
+
+  - name: aws-dynamodb-deletion-protection
+    description: |
+      Requires DynamoDB tables and their replicas to set
+      deletion_protection_enabled = true. Unlike prevent_destroy, this also
+      blocks deletes made outside Terraform.
+    mainPython: aws_dynamodb_deletion_protection.py
+    keywords: ["dynamodb", "deletion protection", "table", "data protection", "aws", "soc2"]
+
+  - name: aws-secretsmanager-rotation-enabled
+    description: |
+      Requires every Secrets Manager secret to have automatic rotation
+      configured.
+    mainPython: aws_secretsmanager_rotation_enabled.py
+    keywords: ["secrets manager", "secret rotation", "credentials", "aws", "secrets", "soc2"]
+
+  - name: aws-secretsmanager-block-public-policy
+    description: |
+      Requires Secrets Manager resource policies to be applied with
+      block_public_policy = true, which rejects policies granting broad access.
+    mainPython: aws_secretsmanager_block_public_policy.py
+    keywords: ["secrets manager", "resource policy", "public access", "blockpublicpolicy", "aws", "soc2"]
+
+  - name: aws-iam-no-wildcard-actions
+    description: |
+      Forbids IAM permission policies from allowing "*" or "service:*" actions,
+      or every action through NotAction.
+    mainPython: aws_iam_no_wildcard_actions.py
+    keywords: ["iam", "least privilege", "wildcard", "iam policy", "actions", "soc2"]
+
+  - name: aws-iam-passrole-scoped
+    description: |
+      Requires iam:PassRole to be granted on specific roles, not on "*" or on
+      every role in the account.
+    mainPython: aws_iam_passrole_scoped.py
+    keywords: ["iam", "passrole", "privilege escalation", "least privilege", "roles", "soc2"]
+
 inputs:
   s3_terminal_log_destinations:
     description: |
@@ -379,4 +450,17 @@ inputs:
       aws-tls-policy-approved against ALB/NLB `ssl_policy`, CloudFront
       `minimum_protocol_version` and API Gateway `security_policy`. Empty (the
       default) skips the check.
+    default: ""
+  object_lock_buckets:
+    description: |
+      Buckets aws-s3-object-lock-enabled requires Object Lock on, as glob
+      patterns matched against each bucket's resource name and its `bucket` or
+      `bucket_prefix`. Separate entries with newlines or commas; `#` starts a
+      comment. Empty (the default) skips the check.
+    default: ""
+  allowed_resource_types:
+    description: |
+      Resource types allowed-resource-types permits, as glob patterns such as
+      `aws_s3_*`. Separate entries with newlines or commas; `#` starts a comment.
+      Empty (the default) skips the check.
     default: ""

@@ -4,12 +4,16 @@ Run from this directory:  python3 -m unittest test_aws_soc2_checks -v
 
 Each test builds a Component JSON node whose `.iac.native.terraform.files[].hcl`
 mirrors the hcl2json shape the terraform collector produces, then asserts the
-check resolves to PASS / FAIL / SKIPPED.
+check resolves to PASS / FAIL / SKIPPED. Tests built with `hcl()` start from real
+HCL parsed by hcl2json, which the Earthfile's test target installs.
 """
 
-import os
 import json
+import os
+import shutil
+import subprocess
 import sys
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -51,6 +55,17 @@ import aws_cloudtrail_kms_encryption
 import aws_iam_role_permissions_boundary
 import aws_imdsv2_required
 import opentofu_state_encryption
+import aws_s3_versioning_enabled
+import aws_s3_deny_insecure_transport
+import aws_s3_abort_incomplete_multipart
+import aws_s3_object_lock_enabled
+import aws_dynamodb_deletion_protection
+import aws_secretsmanager_rotation_enabled
+import aws_secretsmanager_block_public_policy
+import aws_iam_no_wildcard_actions
+import aws_iam_passrole_scoped
+import allowed_resource_types
+import policy_documents
 from helpers import module_source_matches
 
 
@@ -1562,6 +1577,2071 @@ class TestEbsImplicitRootVolumes(unittest.TestCase):
             "d": {"use_custom_launch_template": "${var.custom}"},
         })]})
         self.assertEqual(status(aws_ebs_volume_encryption, n), CheckStatus.SKIPPED)
+
+
+# ---------------------------------------------------------------------------
+# Checks tested from real HCL. hcl2json is the parser the terraform collector
+# ships, so these fixtures exercise the exact shapes production data has.
+# ---------------------------------------------------------------------------
+
+HCL2JSON = shutil.which("hcl2json")
+_PARSED = {}
+
+
+def parse_hcl(src):
+    if src not in _PARSED:
+        if not HCL2JSON:
+            raise RuntimeError("hcl2json is not on PATH; the Earthfile's test target installs it")
+        with tempfile.NamedTemporaryFile("w", suffix=".tf", delete=False) as f:
+            f.write(src)
+        try:
+            proc = subprocess.run([HCL2JSON, f.name], capture_output=True, text=True)
+        finally:
+            os.unlink(f.name)
+        if proc.returncode != 0:
+            raise RuntimeError("hcl2json rejected a fixture: " + proc.stderr)
+        _PARSED[src] = json.loads(proc.stdout)
+    return _PARSED[src]
+
+
+def hcl(files):
+    """A node from HCL: a source string (main.tf), or {path: source}."""
+    if isinstance(files, str):
+        files = {"main.tf": files}
+    return Node.from_component_json({"iac": {"native": {"terraform": {"files": [
+        {"path": path, "hcl": parse_hcl(src)} for path, src in files.items()
+    ]}}}})
+
+
+def run(mod, n, **inputs):
+    """``(status, failure or skip text)`` with policy inputs set."""
+    for k, v in inputs.items():
+        os.environ["LUNAR_VAR_" + k] = v
+    try:
+        c = mod.main(n)
+    finally:
+        for k in inputs:
+            os.environ.pop("LUNAR_VAR_" + k, None)
+    results = getattr(c, "_results", [])
+    text = " ".join(r.failure_message or "" for r in results)
+    if any(r.result == CheckStatus.SKIPPED for r in results):
+        return CheckStatus.SKIPPED, text
+    return c.status, text
+
+
+BUCKET = '''
+resource "aws_s3_bucket" "data" {
+  bucket = "acme-data"
+}
+'''
+
+
+class S3VersioningEnabledTest(unittest.TestCase):
+    """aws-s3-versioning-enabled"""
+
+    def check(self, src, **inputs):
+        return run(aws_s3_versioning_enabled, hcl(src), **inputs)
+
+    def test_versioning_resource_enabled_passes(self):
+        st, _ = self.check(BUCKET + '''
+resource "aws_s3_bucket_versioning" "data" {
+  bucket = aws_s3_bucket.data.id
+  versioning_configuration {
+    status = "Enabled"
+  }
+}''')
+        self.assertEqual(st, CheckStatus.PASS)
+
+    def test_legacy_inline_versioning_passes(self):
+        st, _ = self.check('''
+resource "aws_s3_bucket" "data" {
+  bucket = "acme-data"
+  versioning {
+    enabled = true
+  }
+}''')
+        self.assertEqual(st, CheckStatus.PASS)
+
+    def test_object_lock_on_the_bucket_counts_as_versioning(self):
+        # S3 turns versioning on with Object Lock and will not suspend it.
+        st, _ = self.check('''
+resource "aws_s3_bucket" "data" {
+  bucket              = "acme-data"
+  object_lock_enabled = true
+}''')
+        self.assertEqual(st, CheckStatus.PASS)
+
+    def test_object_lock_configuration_resource_counts_as_versioning(self):
+        st, _ = self.check(BUCKET + '''
+resource "aws_s3_bucket_object_lock_configuration" "data" {
+  bucket = aws_s3_bucket.data.id
+  rule {
+    default_retention {
+      mode = "COMPLIANCE"
+      days = 30
+    }
+  }
+}''')
+        self.assertEqual(st, CheckStatus.PASS)
+
+    def test_versioning_matched_by_literal_bucket_name_passes(self):
+        st, _ = self.check(BUCKET + '''
+resource "aws_s3_bucket_versioning" "data" {
+  bucket = "acme-data"
+  versioning_configuration {
+    status = "Enabled"
+  }
+}''')
+        self.assertEqual(st, CheckStatus.PASS)
+
+    def test_for_each_bucket_referenced_by_key_passes(self):
+        st, _ = self.check('''
+resource "aws_s3_bucket" "data" {
+  for_each = toset(["a", "b"])
+  bucket   = "acme-${each.key}"
+}
+resource "aws_s3_bucket_versioning" "data" {
+  for_each = aws_s3_bucket.data
+  bucket   = aws_s3_bucket.data[each.key].id
+  versioning_configuration {
+    status = "Enabled"
+  }
+}''')
+        self.assertEqual(st, CheckStatus.PASS)
+
+    def test_bucket_without_versioning_fails(self):
+        st, msg = self.check(BUCKET)
+        self.assertEqual(st, CheckStatus.FAIL)
+        self.assertIn("aws_s3_bucket.data does not enable versioning", msg)
+
+    def test_suspended_versioning_fails_and_says_so(self):
+        st, msg = self.check(BUCKET + '''
+resource "aws_s3_bucket_versioning" "data" {
+  bucket = aws_s3_bucket.data.id
+  versioning_configuration {
+    status = "Suspended"
+  }
+}''')
+        self.assertEqual(st, CheckStatus.FAIL)
+        self.assertIn('versioning status "Suspended"', msg)
+
+    def test_versioning_for_another_bucket_does_not_count(self):
+        st, _ = self.check(BUCKET + '''
+resource "aws_s3_bucket" "logs" {
+  bucket = "acme-logs"
+}
+resource "aws_s3_bucket_versioning" "logs" {
+  bucket = aws_s3_bucket.logs.id
+  versioning_configuration {
+    status = "Enabled"
+  }
+}''')
+        self.assertEqual(st, CheckStatus.FAIL)
+
+    def test_versioning_in_another_module_does_not_count(self):
+        # Two environments reuse aws_s3_bucket.data; prod's versioning must not
+        # vouch for dev's bucket.
+        versioned = BUCKET + '''
+resource "aws_s3_bucket_versioning" "data" {
+  bucket = aws_s3_bucket.data.id
+  versioning_configuration {
+    status = "Enabled"
+  }
+}'''
+        st, msg = run(aws_s3_versioning_enabled, hcl({
+            "envs/prod/main.tf": versioned,
+            "envs/dev/main.tf": BUCKET,
+        }))
+        self.assertEqual(st, CheckStatus.FAIL)
+        self.assertEqual(msg.count("does not enable versioning"), 1)
+        self.assertIn("aws_s3_bucket.data (envs/dev) does not enable versioning", msg)
+
+    FOR_EACH_BUCKETS = '''
+resource "aws_s3_bucket" "buckets" {
+  for_each = toset(var.s3_buckets)
+  bucket   = each.key
+}
+'''
+
+    def test_one_versioning_per_bucket_through_for_each_passes(self):
+        st, _ = self.check(self.FOR_EACH_BUCKETS + '''
+resource "aws_s3_bucket_versioning" "buckets" {
+  for_each = aws_s3_bucket.buckets
+  bucket   = each.value.id
+  versioning_configuration {
+    status = "Enabled"
+  }
+}''')
+        self.assertEqual(st, CheckStatus.PASS)
+
+    def test_for_each_over_a_filtering_for_expression_passes(self):
+        st, _ = self.check(self.FOR_EACH_BUCKETS + '''
+resource "aws_s3_bucket_versioning" "buckets" {
+  for_each = { for name, b in aws_s3_bucket.buckets : name => b if name != "scratch" }
+  bucket   = each.value.id
+  versioning_configuration {
+    status = "Enabled"
+  }
+}''')
+        self.assertEqual(st, CheckStatus.PASS)
+
+    def test_for_each_over_another_bucket_resource_does_not_count(self):
+        st, _ = self.check(self.FOR_EACH_BUCKETS + '''
+resource "aws_s3_bucket" "buckets2" {
+  for_each = toset(var.more)
+  bucket   = each.key
+}
+resource "aws_s3_bucket_versioning" "buckets2" {
+  for_each = aws_s3_bucket.buckets2
+  bucket   = each.value.id
+  versioning_configuration {
+    status = "Enabled"
+  }
+}''')
+        self.assertEqual(st, CheckStatus.FAIL)
+
+    def test_each_key_names_do_not_match_across_resources(self):
+        # "${each.key}" means a different thing in each resource that writes it.
+        st, msg = self.check('''
+resource "aws_s3_bucket" "logs" {
+  for_each = toset(["a-logs"])
+  bucket   = each.key
+}
+resource "aws_s3_bucket" "data" {
+  for_each = toset(["a-data"])
+  bucket   = each.key
+}
+resource "aws_s3_bucket_versioning" "data" {
+  for_each = aws_s3_bucket.data
+  bucket   = each.key
+  versioning_configuration {
+    status = "Enabled"
+  }
+}''')
+        self.assertEqual(st, CheckStatus.FAIL)
+        self.assertIn("aws_s3_bucket.logs does not enable versioning", msg)
+        self.assertNotIn("aws_s3_bucket.data does not", msg)
+
+    PER_INSTANCE = '''
+resource "aws_s3_bucket" "data" {
+  %s
+  bucket = %s
+}
+resource "aws_s3_bucket_versioning" "data" {
+  %s
+  bucket = %s
+  versioning_configuration {
+    status = "Enabled"
+  }
+}'''
+
+    def test_the_same_name_under_the_same_for_each_or_count_matches(self):
+        for repeat, name in (
+            ("for_each = toset(var.vpcs)", 'format("%s-%s", var.name, aws_vpc.main[each.value]["id"])'),
+            ("count = length(var.vpcs)", '"acme-${count.index}"'),
+        ):
+            with self.subTest(repeat):
+                st, _ = self.check(self.PER_INSTANCE % (repeat, name, repeat, name))
+                self.assertEqual(st, CheckStatus.PASS)
+
+    def test_a_different_name_or_for_each_does_not_match(self):
+        same, name = "for_each = toset(var.vpcs)", '"acme-${each.key}"'
+        for repeat, other in ((same, '"other-${each.key}"'), ("for_each = toset(var.others)", name)):
+            with self.subTest(repeat + " " + other):
+                st, _ = self.check(self.PER_INSTANCE % (same, name, repeat, other))
+                self.assertEqual(st, CheckStatus.FAIL)
+
+    def test_versioning_in_a_sibling_file_of_the_same_module_counts(self):
+        st, _ = run(aws_s3_versioning_enabled, hcl({
+            "infra/buckets.tf": BUCKET,
+            "infra/versioning.tf": '''
+resource "aws_s3_bucket_versioning" "data" {
+  bucket = aws_s3_bucket.data.id
+  versioning_configuration {
+    status = "Enabled"
+  }
+}''',
+        }))
+        self.assertEqual(st, CheckStatus.PASS)
+
+    def test_skips_without_buckets(self):
+        st, _ = self.check('resource "aws_sqs_queue" "q" {\n  name = "q"\n}')
+        self.assertEqual(st, CheckStatus.SKIPPED)
+
+    def test_skips_without_terraform_data(self):
+        self.assertEqual(run(aws_s3_versioning_enabled, EMPTY)[0], CheckStatus.SKIPPED)
+
+
+DENY_INSECURE_JSONENCODE = '''
+resource "aws_s3_bucket_policy" "data" {
+  bucket = aws_s3_bucket.data.id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid       = "DenyInsecureTransport"
+        Effect    = "Deny"
+        Principal = "*"
+        Action    = "s3:*"
+        Resource  = [aws_s3_bucket.data.arn, "${aws_s3_bucket.data.arn}/*"]
+        Condition = {
+          Bool = { "aws:SecureTransport" = "false" }
+        }
+      },
+    ]
+  })
+}
+'''
+
+
+class S3DenyInsecureTransportTest(unittest.TestCase):
+    """aws-s3-deny-insecure-transport"""
+
+    def check(self, src):
+        return run(aws_s3_deny_insecure_transport, hcl(src))
+
+    def policy(self, statement):
+        """A bucket plus an aws_s3_bucket_policy holding one jsonencode statement."""
+        return BUCKET + '''
+resource "aws_s3_bucket_policy" "data" {
+  bucket = aws_s3_bucket.data.id
+  policy = jsonencode({
+    Version   = "2012-10-17"
+    Statement = [%s]
+  })
+}''' % statement
+
+    def test_canonical_jsonencode_deny_passes(self):
+        self.assertEqual(self.check(BUCKET + DENY_INSECURE_JSONENCODE)[0], CheckStatus.PASS)
+
+    def test_heredoc_policy_on_the_bucket_passes(self):
+        st, _ = self.check('''
+resource "aws_s3_bucket" "data" {
+  bucket = "acme-data"
+  policy = <<POLICY
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "AllowSSLRequestsOnly",
+      "Action": "s3:*",
+      "Effect": "Deny",
+      "Resource": ["arn:aws:s3:::acme-data", "arn:aws:s3:::acme-data/*"],
+      "Condition": {"Bool": {"aws:SecureTransport": "false"}},
+      "Principal": "*"
+    }
+  ]
+}
+POLICY
+}''')
+        self.assertEqual(st, CheckStatus.PASS)
+
+    def test_heredoc_with_quotes_inside_an_interpolation_passes(self):
+        st, _ = self.check(BUCKET + '''
+resource "aws_s3_bucket_policy" "data" {
+  bucket = aws_s3_bucket.data.id
+  policy = <<POLICY
+{
+  "Statement": [{
+    "Effect": "Deny",
+    "Principal": "*",
+    "Action": "s3:*",
+    "Resource": ["${aws_s3_bucket.data["arn"]}", "${aws_s3_bucket.data["arn"]}/*"],
+    "Condition": {"Bool": {"aws:SecureTransport": "false"}}
+  }]
+}
+POLICY
+}''')
+        self.assertEqual(st, CheckStatus.PASS)
+
+    def test_policy_document_data_source_passes(self):
+        st, _ = self.check(BUCKET + '''
+data "aws_iam_policy_document" "tls" {
+  statement {
+    sid     = "DenyInsecureTransport"
+    effect  = "Deny"
+    actions = ["s3:*"]
+    resources = [
+      aws_s3_bucket.data.arn,
+      "${aws_s3_bucket.data.arn}/*",
+    ]
+    principals {
+      type        = "*"
+      identifiers = ["*"]
+    }
+    condition {
+      test     = "Bool"
+      variable = "aws:SecureTransport"
+      values   = ["false"]
+    }
+  }
+}
+resource "aws_s3_bucket_policy" "data" {
+  bucket = aws_s3_bucket.data.id
+  policy = data.aws_iam_policy_document.tls.json
+}''')
+        self.assertEqual(st, CheckStatus.PASS)
+
+    def test_deny_inherited_through_source_policy_documents_passes(self):
+        st, _ = self.check(BUCKET + '''
+data "aws_iam_policy_document" "tls" {
+  statement {
+    effect    = "Deny"
+    actions   = ["s3:*"]
+    resources = ["${aws_s3_bucket.data.arn}/*"]
+    principals {
+      type        = "AWS"
+      identifiers = ["*"]
+    }
+    condition {
+      test     = "Bool"
+      variable = "aws:SecureTransport"
+      values   = ["false"]
+    }
+  }
+}
+data "aws_iam_policy_document" "bucket" {
+  source_policy_documents = [data.aws_iam_policy_document.tls.json]
+  statement {
+    actions   = ["s3:GetObject"]
+    resources = ["${aws_s3_bucket.data.arn}/*"]
+    principals {
+      type        = "AWS"
+      identifiers = ["arn:aws:iam::123456789012:root"]
+    }
+  }
+}
+resource "aws_s3_bucket_policy" "data" {
+  bucket = aws_s3_bucket.data.id
+  policy = data.aws_iam_policy_document.bucket.json
+}''')
+        self.assertEqual(st, CheckStatus.PASS)
+
+    def test_deny_replaced_by_an_override_document_fails(self):
+        # override_policy_documents replaces a statement with the same sid.
+        st, _ = self.check(BUCKET + '''
+data "aws_iam_policy_document" "loosen" {
+  statement {
+    sid       = "TLS"
+    actions   = ["s3:GetObject"]
+    resources = ["${aws_s3_bucket.data.arn}/*"]
+  }
+}
+data "aws_iam_policy_document" "bucket" {
+  override_policy_documents = [data.aws_iam_policy_document.loosen.json]
+  statement {
+    sid       = "TLS"
+    effect    = "Deny"
+    actions   = ["s3:*"]
+    resources = ["${aws_s3_bucket.data.arn}/*"]
+    principals {
+      type        = "*"
+      identifiers = ["*"]
+    }
+    condition {
+      test     = "Bool"
+      variable = "aws:SecureTransport"
+      values   = ["false"]
+    }
+  }
+}
+resource "aws_s3_bucket_policy" "data" {
+  bucket = aws_s3_bucket.data.id
+  policy = data.aws_iam_policy_document.bucket.json
+}''')
+        self.assertEqual(st, CheckStatus.FAIL)
+
+    def test_policy_built_in_a_local_passes(self):
+        st, _ = self.check(BUCKET + '''
+locals {
+  deny_insecure = {
+    Effect    = "Deny"
+    Principal = { AWS = "*" }
+    Action    = "s3:*"
+    Resource  = "${aws_s3_bucket.data.arn}/*"
+    Condition = { Bool = { "aws:SecureTransport" = false } }
+  }
+}
+resource "aws_s3_bucket_policy" "data" {
+  bucket = aws_s3_bucket.data.id
+  policy = jsonencode({
+    Version   = "2012-10-17"
+    Statement = [local.deny_insecure]
+  })
+}''')
+        self.assertEqual(st, CheckStatus.PASS)
+
+    def test_bucket_without_a_policy_fails(self):
+        st, msg = self.check(BUCKET)
+        self.assertEqual(st, CheckStatus.FAIL)
+        self.assertIn("has no bucket policy", msg)
+
+    def test_policy_without_a_deny_fails(self):
+        st, msg = self.check(self.policy('''{
+      Effect    = "Allow"
+      Principal = { AWS = "arn:aws:iam::123456789012:root" }
+      Action    = "s3:GetObject"
+      Resource  = "${aws_s3_bucket.data.arn}/*"
+    }'''))
+        self.assertEqual(st, CheckStatus.FAIL)
+        self.assertIn("does not deny s3:*", msg)
+
+    def test_deny_on_the_bucket_arn_alone_fails(self):
+        # Object requests do not match the bucket ARN, so they stay allowed.
+        st, msg = self.check(self.policy('''{
+      Effect    = "Deny"
+      Principal = "*"
+      Action    = "s3:*"
+      Resource  = aws_s3_bucket.data.arn
+      Condition = { Bool = { "aws:SecureTransport" = "false" } }
+    }'''))
+        self.assertEqual(st, CheckStatus.FAIL)
+        self.assertIn("does not deny", msg)
+
+    def test_deny_narrowed_by_a_second_condition_fails(self):
+        # Conditions are ANDed: plaintext requests from the endpoint get through.
+        st, _ = self.check(self.policy('''{
+      Effect    = "Deny"
+      Principal = "*"
+      Action    = "s3:*"
+      Resource  = "${aws_s3_bucket.data.arn}/*"
+      Condition = {
+        Bool         = { "aws:SecureTransport" = "false" }
+        StringEquals = { "aws:SourceVpce" = "vpce-1a2b3c4d" }
+      }
+    }'''))
+        self.assertEqual(st, CheckStatus.FAIL)
+
+    def test_deny_on_some_actions_only_fails(self):
+        st, _ = self.check(self.policy('''{
+      Effect    = "Deny"
+      Principal = "*"
+      Action    = ["s3:GetObject"]
+      Resource  = "${aws_s3_bucket.data.arn}/*"
+      Condition = { Bool = { "aws:SecureTransport" = "false" } }
+    }'''))
+        self.assertEqual(st, CheckStatus.FAIL)
+
+    def test_deny_for_one_principal_fails(self):
+        st, _ = self.check(self.policy('''{
+      Effect    = "Deny"
+      Principal = { AWS = "arn:aws:iam::123456789012:role/app" }
+      Action    = "s3:*"
+      Resource  = "${aws_s3_bucket.data.arn}/*"
+      Condition = { Bool = { "aws:SecureTransport" = "false" } }
+    }'''))
+        self.assertEqual(st, CheckStatus.FAIL)
+
+    def test_deny_whose_resources_come_from_a_local_passes(self):
+        st, _ = self.check(BUCKET + '''
+locals {
+  data_bucket_resources = [aws_s3_bucket.data.arn, "${aws_s3_bucket.data.arn}/*"]
+}
+data "aws_iam_policy_document" "tls" {
+  statement {
+    effect    = "Deny"
+    actions   = ["s3:*"]
+    resources = local.data_bucket_resources
+    principals {
+      type        = "*"
+      identifiers = ["*"]
+    }
+    condition {
+      test     = "Bool"
+      variable = "aws:SecureTransport"
+      values   = ["false"]
+    }
+  }
+}
+resource "aws_s3_bucket_policy" "data" {
+  bucket = aws_s3_bucket.data.id
+  policy = data.aws_iam_policy_document.tls.json
+}''')
+        self.assertEqual(st, CheckStatus.PASS)
+
+    def test_deny_with_resources_from_a_variable_is_unverifiable_not_missing(self):
+        st, msg = self.check(self.policy('''{
+      Effect    = "Deny"
+      Principal = "*"
+      Action    = "s3:*"
+      Resource  = var.bucket_resources
+      Condition = { Bool = { "aws:SecureTransport" = "false" } }
+    }'''))
+        self.assertEqual(st, CheckStatus.FAIL)
+        self.assertIn("can't be verified", msg)
+        self.assertNotIn("does not deny", msg)
+
+    def test_canonical_statement_with_allow_fails(self):
+        st, _ = self.check(self.policy('''{
+      Effect    = "Allow"
+      Principal = "*"
+      Action    = "s3:*"
+      Resource  = "${aws_s3_bucket.data.arn}/*"
+      Condition = { Bool = { "aws:SecureTransport" = "false" } }
+    }'''))
+        self.assertEqual(st, CheckStatus.FAIL)
+
+    def test_deny_on_secure_transport_true_fails(self):
+        # That denies the TLS requests and leaves plaintext allowed.
+        st, _ = self.check(self.policy('''{
+      Effect    = "Deny"
+      Principal = "*"
+      Action    = "s3:*"
+      Resource  = "${aws_s3_bucket.data.arn}/*"
+      Condition = { Bool = { "aws:SecureTransport" = "true" } }
+    }'''))
+        self.assertEqual(st, CheckStatus.FAIL)
+
+    def test_uppercase_service_prefix_is_still_s3(self):
+        # Action names are case-insensitive; AWS's own S3.5 text says "S3:*".
+        st, _ = self.check(self.policy('''{
+      Effect    = "Deny"
+      Principal = "*"
+      Action    = "S3:*"
+      Resource  = "${aws_s3_bucket.data.arn}/*"
+      Condition = { Bool = { "aws:SecureTransport" = "false" } }
+    }'''))
+        self.assertEqual(st, CheckStatus.PASS)
+
+    def test_policy_loaded_from_a_file_fails_as_unreadable(self):
+        st, msg = self.check(BUCKET + '''
+resource "aws_s3_bucket_policy" "data" {
+  bucket = aws_s3_bucket.data.id
+  policy = file("${path.module}/policy.json")
+}''')
+        self.assertEqual(st, CheckStatus.FAIL)
+        self.assertIn("can't be fully read without running Terraform", msg)
+        self.assertNotIn("does not deny", msg)
+
+    def test_policy_for_another_bucket_does_not_count(self):
+        st, _ = self.check(BUCKET + '''
+resource "aws_s3_bucket" "logs" {
+  bucket = "acme-logs"
+}''' + DENY_INSECURE_JSONENCODE.replace("aws_s3_bucket.data", "aws_s3_bucket.logs"))
+        self.assertEqual(st, CheckStatus.FAIL)
+
+    def test_skips_without_buckets(self):
+        st, _ = self.check('resource "aws_sqs_queue" "q" {\n  name = "q"\n}')
+        self.assertEqual(st, CheckStatus.SKIPPED)
+
+
+class S3AbortIncompleteMultipartTest(unittest.TestCase):
+    """aws-s3-abort-incomplete-multipart"""
+
+    def check(self, src):
+        return run(aws_s3_abort_incomplete_multipart, hcl(src))
+
+    def lifecycle(self, rule):
+        return BUCKET + '''
+resource "aws_s3_bucket_lifecycle_configuration" "data" {
+  bucket = aws_s3_bucket.data.id
+  %s
+}''' % rule
+
+    def test_rule_with_empty_filter_passes(self):
+        st, _ = self.check(self.lifecycle('''
+  rule {
+    id     = "abort-mpu"
+    status = "Enabled"
+    filter {}
+    abort_incomplete_multipart_upload {
+      days_after_initiation = 7
+    }
+  }'''))
+        self.assertEqual(st, CheckStatus.PASS)
+
+    def test_rule_without_a_filter_passes(self):
+        # The provider applies a rule with no filter and no prefix to "".
+        st, _ = self.check(self.lifecycle('''
+  rule {
+    id     = "abort-mpu"
+    status = "Enabled"
+    abort_incomplete_multipart_upload {
+      days_after_initiation = 7
+    }
+  }'''))
+        self.assertEqual(st, CheckStatus.PASS)
+
+    def test_rule_with_empty_prefix_filter_passes(self):
+        st, _ = self.check(self.lifecycle('''
+  rule {
+    id     = "abort-mpu"
+    status = "Enabled"
+    filter {
+      prefix = ""
+    }
+    abort_incomplete_multipart_upload {
+      days_after_initiation = 3
+    }
+  }'''))
+        self.assertEqual(st, CheckStatus.PASS)
+
+    def test_days_from_a_variable_passes(self):
+        # Any day count S3 accepts aborts uploads; the number is not the point.
+        st, _ = self.check(self.lifecycle('''
+  rule {
+    id     = "abort-mpu"
+    status = "Enabled"
+    filter {}
+    abort_incomplete_multipart_upload {
+      days_after_initiation = var.abort_days
+    }
+  }'''))
+        self.assertEqual(st, CheckStatus.PASS)
+
+    def test_legacy_inline_lifecycle_rule_passes(self):
+        st, _ = self.check('''
+resource "aws_s3_bucket" "data" {
+  bucket = "acme-data"
+  lifecycle_rule {
+    id                                     = "abort-mpu"
+    enabled                                = true
+    abort_incomplete_multipart_upload_days = 7
+  }
+}''')
+        self.assertEqual(st, CheckStatus.PASS)
+
+    def test_bucket_without_lifecycle_fails(self):
+        st, msg = self.check(BUCKET)
+        self.assertEqual(st, CheckStatus.FAIL)
+        self.assertIn("no enabled lifecycle rule that aborts incomplete multipart uploads", msg)
+
+    def test_lifecycle_without_an_abort_action_fails(self):
+        st, _ = self.check(self.lifecycle('''
+  rule {
+    id     = "expire"
+    status = "Enabled"
+    filter {}
+    expiration {
+      days = 90
+    }
+  }'''))
+        self.assertEqual(st, CheckStatus.FAIL)
+
+    def test_disabled_abort_rule_fails_and_says_so(self):
+        st, msg = self.check(self.lifecycle('''
+  rule {
+    id     = "abort-mpu"
+    status = "Disabled"
+    filter {}
+    abort_incomplete_multipart_upload {
+      days_after_initiation = 7
+    }
+  }'''))
+        self.assertEqual(st, CheckStatus.FAIL)
+        self.assertIn('rule "abort-mpu" is disabled', msg)
+
+    def test_abort_rule_limited_to_a_prefix_fails_and_says_so(self):
+        st, msg = self.check(self.lifecycle('''
+  rule {
+    id     = "abort-uploads"
+    status = "Enabled"
+    filter {
+      prefix = "uploads/"
+    }
+    abort_incomplete_multipart_upload {
+      days_after_initiation = 7
+    }
+  }'''))
+        self.assertEqual(st, CheckStatus.FAIL)
+        self.assertIn('limited to prefix "uploads/"', msg)
+
+    def test_legacy_rule_limited_to_a_prefix_fails(self):
+        st, _ = self.check('''
+resource "aws_s3_bucket" "data" {
+  bucket = "acme-data"
+  lifecycle_rule {
+    id                                     = "abort-uploads"
+    prefix                                 = "uploads/"
+    enabled                                = true
+    abort_incomplete_multipart_upload_days = 7
+  }
+}''')
+        self.assertEqual(st, CheckStatus.FAIL)
+
+    def test_abort_rule_with_an_and_filter_fails(self):
+        st, msg = self.check(self.lifecycle('''
+  rule {
+    id     = "abort-uploads"
+    status = "Enabled"
+    filter {
+      and {
+        prefix                   = "uploads/"
+        object_size_greater_than = 0
+      }
+    }
+    abort_incomplete_multipart_upload {
+      days_after_initiation = 7
+    }
+  }'''))
+        self.assertEqual(st, CheckStatus.FAIL)
+        self.assertIn("limited to an and filter", msg)
+
+    def test_dynamic_rules_fail_and_say_why(self):
+        st, msg = self.check(self.lifecycle('''
+  dynamic "rule" {
+    for_each = var.lifecycle_rules
+    content {
+      id     = rule.value.id
+      status = "Enabled"
+      abort_incomplete_multipart_upload {
+        days_after_initiation = 7
+      }
+    }
+  }'''))
+        self.assertEqual(st, CheckStatus.FAIL)
+        self.assertIn("rules come from a dynamic block", msg)
+
+    def test_status_from_a_variable_is_reported_as_unknown_not_disabled(self):
+        st, msg = self.check(self.lifecycle('''
+  rule {
+    id     = "abort-mpu"
+    status = var.lifecycle_enabled ? "Enabled" : "Disabled"
+    filter {}
+    abort_incomplete_multipart_upload {
+      days_after_initiation = 7
+    }
+  }'''))
+        self.assertEqual(st, CheckStatus.FAIL)
+        self.assertIn('rule "abort-mpu" has a status that is not a literal value', msg)
+        self.assertNotIn("disabled", msg)
+
+    def test_legacy_enabled_from_a_variable_is_reported_as_unknown(self):
+        st, msg = self.check('''
+resource "aws_s3_bucket" "data" {
+  bucket = "acme-data"
+  lifecycle_rule {
+    id                                     = "abort-mpu"
+    enabled                                = var.lifecycle_enabled
+    abort_incomplete_multipart_upload_days = 7
+  }
+}''')
+        self.assertEqual(st, CheckStatus.FAIL)
+        self.assertIn("has a status that is not a literal value", msg)
+
+    def test_zero_days_does_not_count(self):
+        st, _ = self.check(self.lifecycle('''
+  rule {
+    id     = "abort-mpu"
+    status = "Enabled"
+    filter {}
+    abort_incomplete_multipart_upload {
+      days_after_initiation = 0
+    }
+  }'''))
+        self.assertEqual(st, CheckStatus.FAIL)
+
+    def test_bucket_wide_rule_among_scoped_rules_passes(self):
+        st, _ = self.check(self.lifecycle('''
+  rule {
+    id     = "logs"
+    status = "Enabled"
+    filter {
+      prefix = "logs/"
+    }
+    expiration {
+      days = 30
+    }
+  }
+  rule {
+    id     = "abort-mpu"
+    status = "Enabled"
+    filter {}
+    abort_incomplete_multipart_upload {
+      days_after_initiation = 7
+    }
+  }'''))
+        self.assertEqual(st, CheckStatus.PASS)
+
+    def test_skips_without_buckets(self):
+        self.assertEqual(run(aws_s3_abort_incomplete_multipart, EMPTY)[0], CheckStatus.SKIPPED)
+
+
+class S3ObjectLockEnabledTest(unittest.TestCase):
+    """aws-s3-object-lock-enabled"""
+
+    SCOPE = "*audit*   # audit trails, kept WORM\nevidence-*, *-ledger"
+
+    def check(self, src, scope=None):
+        return run(aws_s3_object_lock_enabled, hcl(src),
+                   object_lock_buckets=self.SCOPE if scope is None else scope)
+
+    def test_skips_when_no_buckets_are_configured(self):
+        st, _ = self.check('resource "aws_s3_bucket" "audit" {\n  bucket = "acme-audit"\n}', scope="")
+        self.assertEqual(st, CheckStatus.SKIPPED)
+
+    def test_skips_when_no_bucket_matches(self):
+        st, _ = self.check(BUCKET)
+        self.assertEqual(st, CheckStatus.SKIPPED)
+
+    def test_matched_by_resource_name_with_object_lock_passes(self):
+        st, _ = self.check('''
+resource "aws_s3_bucket" "audit_trail" {
+  bucket              = "acme-trail"
+  object_lock_enabled = true
+}''')
+        self.assertEqual(st, CheckStatus.PASS)
+
+    def test_matched_by_templated_bucket_name_with_lock_resource_passes(self):
+        st, _ = self.check('''
+resource "aws_s3_bucket" "records" {
+  bucket = "${var.env}-ledger"
+}
+resource "aws_s3_bucket_object_lock_configuration" "records" {
+  bucket = aws_s3_bucket.records.id
+  rule {
+    default_retention {
+      mode  = "COMPLIANCE"
+      years = 7
+    }
+  }
+}''')
+        self.assertEqual(st, CheckStatus.PASS)
+
+    def test_legacy_inline_object_lock_configuration_passes(self):
+        st, _ = self.check('''
+resource "aws_s3_bucket" "evidence" {
+  bucket = "evidence-2026"
+  object_lock_configuration {
+    object_lock_enabled = "Enabled"
+  }
+}''')
+        self.assertEqual(st, CheckStatus.PASS)
+
+    def test_matched_bucket_without_object_lock_fails(self):
+        st, msg = self.check('''
+resource "aws_s3_bucket" "evidence" {
+  bucket = "evidence-2026"
+}''')
+        self.assertEqual(st, CheckStatus.FAIL)
+        self.assertIn("aws_s3_bucket.evidence matches object_lock_buckets", msg)
+
+    def test_object_lock_from_a_variable_fails_and_says_so(self):
+        st, msg = self.check('''
+resource "aws_s3_bucket" "evidence" {
+  bucket              = "evidence-2026"
+  object_lock_enabled = var.lock
+}''')
+        self.assertEqual(st, CheckStatus.FAIL)
+        self.assertIn("sets object_lock_enabled to an expression that is not a literal value", msg)
+
+    def test_unmatched_buckets_are_not_required_to_lock(self):
+        st, _ = self.check(BUCKET + '''
+resource "aws_s3_bucket" "audit" {
+  bucket              = "acme-audit"
+  object_lock_enabled = true
+}''')
+        self.assertEqual(st, CheckStatus.PASS)
+
+    def test_lock_resource_for_another_bucket_does_not_count(self):
+        st, _ = self.check(BUCKET + '''
+resource "aws_s3_bucket" "audit" {
+  bucket = "acme-audit"
+}
+resource "aws_s3_bucket_object_lock_configuration" "data" {
+  bucket = aws_s3_bucket.data.id
+}''')
+        self.assertEqual(st, CheckStatus.FAIL)
+
+
+class DynamoDeletionProtectionTest(unittest.TestCase):
+    """aws-dynamodb-deletion-protection"""
+
+    def check(self, src):
+        return run(aws_dynamodb_deletion_protection, hcl(src))
+
+    TABLE = '''
+resource "aws_dynamodb_table" "orders" {
+  name         = "orders"
+  billing_mode = "PAY_PER_REQUEST"
+  hash_key     = "id"
+  attribute {
+    name = "id"
+    type = "S"
+  }
+  %s
+}'''
+
+    def test_protected_table_passes(self):
+        st, _ = self.check(self.TABLE % "deletion_protection_enabled = true")
+        self.assertEqual(st, CheckStatus.PASS)
+
+    def test_unset_fails_and_says_so(self):
+        st, msg = self.check(self.TABLE % "")
+        self.assertEqual(st, CheckStatus.FAIL)
+        self.assertIn("aws_dynamodb_table.orders does not set deletion_protection_enabled", msg)
+
+    def test_false_fails_and_says_so(self):
+        st, msg = self.check(self.TABLE % "deletion_protection_enabled = false")
+        self.assertEqual(st, CheckStatus.FAIL)
+        self.assertIn("sets deletion_protection_enabled = false", msg)
+
+    def test_expression_fails_as_not_literal(self):
+        st, msg = self.check(self.TABLE % 'deletion_protection_enabled = var.env == "prod"')
+        self.assertEqual(st, CheckStatus.FAIL)
+        self.assertIn("not a literal value", msg)
+
+    def test_unprotected_replica_fails(self):
+        st, msg = self.check(self.TABLE % '''deletion_protection_enabled = true
+  replica {
+    region_name = "us-west-2"
+  }''')
+        self.assertEqual(st, CheckStatus.FAIL)
+        self.assertIn("replica in us-west-2 does not set deletion_protection_enabled", msg)
+
+    def test_protected_table_and_replica_pass(self):
+        st, _ = self.check(self.TABLE % '''deletion_protection_enabled = true
+  replica {
+    region_name                 = "us-west-2"
+    deletion_protection_enabled = true
+  }''')
+        self.assertEqual(st, CheckStatus.PASS)
+
+    def test_unprotected_dynamic_replicas_fail(self):
+        st, msg = self.check(self.TABLE % '''deletion_protection_enabled = true
+  dynamic "replica" {
+    for_each = ["us-west-2", "eu-west-1"]
+    content {
+      region_name = replica.value
+    }
+  }''')
+        self.assertEqual(st, CheckStatus.FAIL)
+        self.assertIn("replica from a dynamic block does not set deletion_protection_enabled", msg)
+
+    def test_protected_dynamic_replicas_pass(self):
+        st, _ = self.check(self.TABLE % '''deletion_protection_enabled = true
+  dynamic "replica" {
+    for_each = var.replica_regions
+    content {
+      region_name                 = replica.value
+      deletion_protection_enabled = true
+    }
+  }''')
+        self.assertEqual(st, CheckStatus.PASS)
+
+    def test_table_replica_resource_is_checked(self):
+        st, msg = self.check(self.TABLE % "deletion_protection_enabled = true" + '''
+resource "aws_dynamodb_table_replica" "orders_west" {
+  provider         = aws.west
+  global_table_arn = aws_dynamodb_table.orders.arn
+}''')
+        self.assertEqual(st, CheckStatus.FAIL)
+        self.assertIn("aws_dynamodb_table_replica.orders_west", msg)
+
+    def test_prevent_destroy_is_not_deletion_protection(self):
+        st, _ = self.check(self.TABLE % '''lifecycle {
+    prevent_destroy = true
+  }''')
+        self.assertEqual(st, CheckStatus.FAIL)
+
+    def test_skips_without_tables(self):
+        st, _ = self.check(BUCKET)
+        self.assertEqual(st, CheckStatus.SKIPPED)
+
+
+SECRET = '''
+resource "aws_secretsmanager_secret" "db" {
+  name = "prod/db"
+}
+'''
+
+
+class SecretsManagerRotationTest(unittest.TestCase):
+    """aws-secretsmanager-rotation-enabled"""
+
+    def check(self, src):
+        return run(aws_secretsmanager_rotation_enabled, hcl(src))
+
+    def test_rotation_with_days_passes(self):
+        st, _ = self.check(SECRET + '''
+resource "aws_secretsmanager_secret_rotation" "db" {
+  secret_id           = aws_secretsmanager_secret.db.id
+  rotation_lambda_arn = aws_lambda_function.rotate.arn
+  rotation_rules {
+    automatically_after_days = 30
+  }
+}''')
+        self.assertEqual(st, CheckStatus.PASS)
+
+    def test_rotation_with_schedule_expression_passes(self):
+        st, _ = self.check(SECRET + '''
+resource "aws_secretsmanager_secret_rotation" "db" {
+  secret_id = aws_secretsmanager_secret.db.arn
+  rotation_rules {
+    schedule_expression = "rate(30 days)"
+    duration            = "3h"
+  }
+}''')
+        self.assertEqual(st, CheckStatus.PASS)
+
+    def test_rotation_matched_by_secret_name_passes(self):
+        st, _ = self.check(SECRET + '''
+resource "aws_secretsmanager_secret_rotation" "db" {
+  secret_id = "prod/db"
+  rotation_rules {
+    automatically_after_days = 30
+  }
+}''')
+        self.assertEqual(st, CheckStatus.PASS)
+
+    def test_pre_v5_inline_rotation_passes(self):
+        st, _ = self.check('''
+resource "aws_secretsmanager_secret" "db" {
+  name                = "prod/db"
+  rotation_lambda_arn = aws_lambda_function.rotate.arn
+  rotation_rules {
+    automatically_after_days = 30
+  }
+}''')
+        self.assertEqual(st, CheckStatus.PASS)
+
+    def test_pre_v5_inline_rules_without_a_lambda_fail(self):
+        # Provider v4 only called RotateSecret when rotation_lambda_arn was set.
+        st, msg = self.check('''
+resource "aws_secretsmanager_secret" "db" {
+  name = "prod/db"
+  rotation_rules {
+    automatically_after_days = 30
+  }
+}''')
+        self.assertEqual(st, CheckStatus.FAIL)
+        self.assertIn("sets rotation_rules without rotation_lambda_arn", msg)
+
+    def test_secret_without_rotation_fails(self):
+        st, msg = self.check(SECRET)
+        self.assertEqual(st, CheckStatus.FAIL)
+        self.assertIn("aws_secretsmanager_secret.db has no aws_secretsmanager_secret_rotation", msg)
+
+    def test_rotation_turned_off_fails_and_says_so(self):
+        st, msg = self.check(SECRET + '''
+resource "aws_secretsmanager_secret_rotation" "db" {
+  secret_id        = aws_secretsmanager_secret.db.id
+  rotation_enabled = false
+}''')
+        self.assertEqual(st, CheckStatus.FAIL)
+        self.assertIn("sets rotation_enabled = false", msg)
+
+    def test_dynamic_rotation_rules_fail_and_say_why(self):
+        st, msg = self.check(SECRET + '''
+resource "aws_secretsmanager_secret_rotation" "db" {
+  secret_id = aws_secretsmanager_secret.db.id
+  dynamic "rotation_rules" {
+    for_each = var.rotation_rules != null ? [var.rotation_rules] : []
+    content {
+      automatically_after_days = rotation_rules.value.automatically_after_days
+    }
+  }
+}''')
+        self.assertEqual(st, CheckStatus.FAIL)
+        self.assertIn("builds rotation_rules in a dynamic block", msg)
+        self.assertNotIn("has no rotation_rules", msg)
+
+    def test_one_rotation_per_secret_through_for_each_passes(self):
+        st, _ = self.check('''
+resource "aws_secretsmanager_secret" "app" {
+  for_each = toset(["db", "api"])
+  name     = "prod/${each.key}"
+}
+resource "aws_secretsmanager_secret_rotation" "app" {
+  for_each  = aws_secretsmanager_secret.app
+  secret_id = each.value.id
+  rotation_rules {
+    automatically_after_days = 30
+  }
+}''')
+        self.assertEqual(st, CheckStatus.PASS)
+
+    def test_rotation_of_another_secret_does_not_count(self):
+        st, _ = self.check(SECRET + '''
+resource "aws_secretsmanager_secret" "api" {
+  name = "prod/api"
+}
+resource "aws_secretsmanager_secret_rotation" "api" {
+  secret_id = aws_secretsmanager_secret.api.id
+  rotation_rules {
+    automatically_after_days = 30
+  }
+}''')
+        self.assertEqual(st, CheckStatus.FAIL)
+
+    def test_skips_without_secrets(self):
+        st, _ = self.check(BUCKET)
+        self.assertEqual(st, CheckStatus.SKIPPED)
+
+
+class SecretsManagerBlockPublicPolicyTest(unittest.TestCase):
+    """aws-secretsmanager-block-public-policy"""
+
+    def check(self, src):
+        return run(aws_secretsmanager_block_public_policy, hcl(src))
+
+    POLICY = SECRET + '''
+resource "aws_secretsmanager_secret_policy" "db" {
+  secret_arn = aws_secretsmanager_secret.db.arn
+  policy     = data.aws_iam_policy_document.db.json
+  %s
+}'''
+
+    def test_blocking_policy_passes(self):
+        st, _ = self.check(self.POLICY % "block_public_policy = true")
+        self.assertEqual(st, CheckStatus.PASS)
+
+    def test_unset_fails_and_says_so(self):
+        st, msg = self.check(self.POLICY % "")
+        self.assertEqual(st, CheckStatus.FAIL)
+        self.assertIn("aws_secretsmanager_secret_policy.db does not set block_public_policy", msg)
+
+    def test_false_fails(self):
+        st, msg = self.check(self.POLICY % "block_public_policy = false")
+        self.assertEqual(st, CheckStatus.FAIL)
+        self.assertIn("sets block_public_policy = false", msg)
+
+    def test_inline_policy_on_the_secret_fails(self):
+        # The provider puts an inline policy without BlockPublicPolicy.
+        st, msg = self.check('''
+resource "aws_secretsmanager_secret" "db" {
+  name   = "prod/db"
+  policy = jsonencode({
+    Version   = "2012-10-17"
+    Statement = [{ Effect = "Allow", Principal = { AWS = "*" }, Action = "secretsmanager:GetSecretValue", Resource = "*" }]
+  })
+}''')
+        self.assertEqual(st, CheckStatus.FAIL)
+        self.assertIn("aws_secretsmanager_secret.db sets its resource policy inline", msg)
+
+    def test_empty_inline_policy_means_no_policy(self):
+        for empty in ('"{}"', '""', 'jsonencode({})'):
+            with self.subTest(policy=empty):
+                st, _ = self.check('''
+resource "aws_secretsmanager_secret" "db" {
+  name   = "prod/db"
+  policy = %s
+}''' % empty)
+                self.assertEqual(st, CheckStatus.SKIPPED)
+
+    def test_unreadable_inline_policy_still_fails(self):
+        st, _ = self.check('''
+resource "aws_secretsmanager_secret" "db" {
+  name   = "prod/db"
+  policy = file("${path.module}/db-policy.json")
+}''')
+        self.assertEqual(st, CheckStatus.FAIL)
+
+    def test_skips_when_no_secret_has_a_resource_policy(self):
+        st, _ = self.check(SECRET)
+        self.assertEqual(st, CheckStatus.SKIPPED)
+
+
+def iam_policy(document):
+    return '''
+resource "aws_iam_policy" "app" {
+  name   = "app"
+  policy = %s
+}''' % document
+
+
+class IamNoWildcardActionsTest(unittest.TestCase):
+    """aws-iam-no-wildcard-actions"""
+
+    def check(self, src):
+        return run(aws_iam_no_wildcard_actions, hcl(src))
+
+    def test_service_wildcard_in_jsonencode_fails(self):
+        st, msg = self.check(iam_policy('''jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      { Effect = "Allow", Action = ["s3:*", "ec2:DescribeInstances"], Resource = "*" },
+    ]
+  })'''))
+        self.assertEqual(st, CheckStatus.FAIL)
+        self.assertIn('aws_iam_policy.app allows "s3:*"', msg)
+        self.assertNotIn("ec2:DescribeInstances", msg)
+
+    def test_full_wildcard_in_heredoc_fails(self):
+        st, msg = self.check(iam_policy('''<<POLICY
+{
+  "Version": "2012-10-17",
+  "Statement": [{"Effect": "Allow", "Action": "*", "Resource": "*"}]
+}
+POLICY'''))
+        self.assertEqual(st, CheckStatus.FAIL)
+        self.assertIn('allows "*"', msg)
+
+    def test_heredoc_with_quotes_inside_an_interpolation_is_read(self):
+        # Real policies index a resource by attribute name, which is not JSON as written.
+        st, msg = self.check(iam_policy('''<<POLICY
+{
+  "Statement": [{
+    "Effect": "Allow",
+    "Action": ["s3:GetObject", "kms:*"],
+    "Resource": ["${aws_s3_bucket.data[each.key]["arn"]}/*", "${var.keys["app"]}"]
+  }]
+}
+POLICY'''))
+        self.assertEqual(st, CheckStatus.FAIL)
+        self.assertIn('aws_iam_policy.app allows "kms:*"', msg)
+
+    def test_heredoc_with_an_interpolated_value_is_read(self):
+        st, msg = self.check(iam_policy('''<<POLICY
+{
+  "Statement": [{"Effect": "Allow", "Action": "s3:*", "Resource": ${jsonencode(var.arns)}}]
+}
+POLICY'''))
+        self.assertEqual(st, CheckStatus.FAIL)
+        self.assertIn('allows "s3:*"', msg)
+
+    def test_wildcard_in_a_policy_document_data_source_fails(self):
+        st, msg = self.check('''
+data "aws_iam_policy_document" "app" {
+  statement {
+    actions   = ["iam:*"]
+    resources = ["*"]
+  }
+}
+resource "aws_iam_role_policy" "app" {
+  role   = aws_iam_role.app.id
+  policy = data.aws_iam_policy_document.app.json
+}''')
+        self.assertEqual(st, CheckStatus.FAIL)
+        self.assertIn('aws_iam_role_policy.app allows "iam:*"', msg)
+
+    def test_action_names_are_case_insensitive(self):
+        st, _ = self.check(iam_policy('''jsonencode({
+    Statement = [{ Effect = "Allow", Action = "S3:*", Resource = "*" }]
+  })'''))
+        self.assertEqual(st, CheckStatus.FAIL)
+
+    def test_allow_with_not_action_fails(self):
+        st, msg = self.check(iam_policy('''jsonencode({
+    Statement = [{ Effect = "Allow", NotAction = "iam:*", Resource = "*" }]
+  })'''))
+        self.assertEqual(st, CheckStatus.FAIL)
+        self.assertIn("NotAction", msg)
+
+    def test_user_group_and_inline_role_policies_are_checked(self):
+        wildcard = 'jsonencode({ Statement = [{ Effect = "Allow", Action = "dynamodb:*", Resource = "*" }] })'
+        st, msg = self.check('''
+resource "aws_iam_user_policy" "u" {
+  user   = aws_iam_user.u.name
+  policy = %s
+}
+resource "aws_iam_group_policy" "g" {
+  group  = aws_iam_group.g.name
+  policy = %s
+}
+resource "aws_iam_role" "r" {
+  name               = "r"
+  assume_role_policy = data.aws_iam_policy_document.trust.json
+  inline_policy {
+    name   = "inline"
+    policy = %s
+  }
+}''' % (wildcard, wildcard, wildcard))
+        self.assertEqual(st, CheckStatus.FAIL)
+        for label in ("aws_iam_user_policy.u", "aws_iam_group_policy.g", "aws_iam_role.r inline_policy"):
+            self.assertIn(label, msg)
+
+    def test_specific_and_partial_wildcard_actions_pass(self):
+        st, _ = self.check(iam_policy('''jsonencode({
+    Statement = [{ Effect = "Allow", Action = ["s3:GetObject", "s3:List*"], Resource = "*" }]
+  })'''))
+        self.assertEqual(st, CheckStatus.PASS)
+
+    def test_deny_with_wildcard_passes(self):
+        st, _ = self.check(iam_policy('''jsonencode({
+    Statement = [
+      { Effect = "Allow", Action = "s3:GetObject", Resource = "*" },
+      { Effect = "Deny", Action = "*", Resource = "*", Condition = { Bool = { "aws:MultiFactorAuthPresent" = "false" } } },
+    ]
+  })'''))
+        self.assertEqual(st, CheckStatus.PASS)
+
+    BOUNDARY = '''
+resource "aws_iam_policy" "boundary" {
+  name   = "boundary"
+  policy = jsonencode({ Statement = [{ Effect = "Allow", Action = ["s3:*", "dynamodb:*"], Resource = "*" }] })
+}
+resource "aws_iam_role" "app" {
+  name                 = "app"
+  assume_role_policy   = data.aws_iam_policy_document.trust.json
+  permissions_boundary = aws_iam_policy.boundary.arn
+}'''
+
+    def test_permissions_boundary_policy_is_not_a_grant(self):
+        # A boundary caps the role's permissions and grants nothing, and
+        # aws-iam-role-permissions-boundary requires one on every role.
+        st, _ = self.check(self.BOUNDARY + '''
+resource "aws_iam_role_policy" "app" {
+  role   = aws_iam_role.app.id
+  policy = jsonencode({ Statement = [{ Effect = "Allow", Action = "s3:GetObject", Resource = "*" }] })
+}''')
+        self.assertEqual(st, CheckStatus.PASS)
+
+    def test_boundary_matched_by_literal_arn_is_not_a_grant(self):
+        st, _ = self.check(self.BOUNDARY.replace(
+            "aws_iam_policy.boundary.arn", '"arn:aws:iam::123456789012:policy/boundary"'))
+        self.assertEqual(st, CheckStatus.SKIPPED)
+
+    def test_boundary_named_by_arn_from_another_directory_is_not_a_grant(self):
+        st, _ = run(aws_iam_no_wildcard_actions, hcl({
+            "iam/boundaries/main.tf": '''
+resource "aws_iam_policy" "boundary" {
+  name   = "boundary"
+  policy = jsonencode({ Statement = [{ Effect = "Allow", Action = "s3:*", Resource = "*" }] })
+}''',
+            "services/app/main.tf": '''
+resource "aws_iam_role" "app" {
+  name                 = "app"
+  assume_role_policy   = data.aws_iam_policy_document.trust.json
+  permissions_boundary = "arn:aws:iam::123456789012:policy/boundary"
+}''',
+        }))
+        self.assertEqual(st, CheckStatus.SKIPPED)
+
+    def test_boundary_arn_with_an_interpolated_account_is_not_a_grant(self):
+        st, _ = self.check(self.BOUNDARY.replace(
+            "aws_iam_policy.boundary.arn",
+            '"arn:aws:iam::${data.aws_caller_identity.current.account_id}:policy/boundary"'))
+        self.assertEqual(st, CheckStatus.SKIPPED)
+
+    def test_boundary_passed_to_a_module_is_not_a_grant(self):
+        st, _ = self.check('''
+resource "aws_iam_policy" "boundary" {
+  name   = "boundary"
+  policy = jsonencode({ Statement = [{ Effect = "Allow", Action = "s3:*", Resource = "*" }] })
+}
+module "app_role" {
+  source                        = "terraform-aws-modules/iam/aws//modules/iam-role"
+  version                       = "6.0.0"
+  role_permissions_boundary_arn = aws_iam_policy.boundary.arn
+}''')
+        self.assertEqual(st, CheckStatus.SKIPPED)
+
+    def test_boundary_that_is_also_attached_is_a_grant(self):
+        st, msg = self.check(self.BOUNDARY + '''
+resource "aws_iam_role_policy_attachment" "app" {
+  role       = aws_iam_role.app.name
+  policy_arn = aws_iam_policy.boundary.arn
+}''')
+        self.assertEqual(st, CheckStatus.FAIL)
+        self.assertIn('aws_iam_policy.boundary allows "s3:*"', msg)
+
+    def test_same_name_boundary_on_another_path_does_not_exempt_a_grant(self):
+        st, msg = run(aws_iam_no_wildcard_actions, hcl({
+            "accounts/sandbox/main.tf": '''
+resource "aws_iam_role" "dev" {
+  name                 = "dev"
+  assume_role_policy   = data.aws_iam_policy_document.trust.json
+  permissions_boundary = "arn:aws:iam::111111111111:policy/boundaries/developer"
+}''',
+            "accounts/prod/iam.tf": '''
+resource "aws_iam_policy" "developer" {
+  name   = "developer"
+  policy = jsonencode({ Statement = [{ Effect = "Allow", Action = ["s3:*", "iam:*"], Resource = "*" }] })
+}''',
+        }))
+        self.assertEqual(st, CheckStatus.FAIL)
+        self.assertIn("aws_iam_policy.developer (accounts/prod)", msg)
+
+    def test_actions_from_a_local_in_a_policy_document_are_read(self):
+        st, msg = self.check('''
+locals {
+  admin_actions = ["s3:*", "iam:*"]
+}
+data "aws_iam_policy_document" "admin" {
+  statement {
+    actions   = local.admin_actions
+    resources = ["*"]
+  }
+}
+resource "aws_iam_policy" "admin" {
+  name   = "admin"
+  policy = data.aws_iam_policy_document.admin.json
+}''')
+        self.assertEqual(st, CheckStatus.FAIL)
+        self.assertIn('allows "s3:*", "iam:*"', msg)
+
+    def test_only_a_boundary_skips(self):
+        self.assertEqual(self.check(self.BOUNDARY)[0], CheckStatus.SKIPPED)
+
+    def test_same_policy_is_a_grant_when_nothing_uses_it_as_a_boundary(self):
+        st, _ = self.check(self.BOUNDARY.replace("permissions_boundary", "description         "))
+        self.assertEqual(st, CheckStatus.FAIL)
+
+    def test_trust_policy_is_not_a_permissions_policy(self):
+        st, _ = self.check('''
+resource "aws_iam_role" "app" {
+  name               = "app"
+  assume_role_policy = jsonencode({ Statement = [{ Effect = "Allow", Action = "sts:*", Principal = { Service = "ec2.amazonaws.com" } }] })
+}
+resource "aws_iam_role_policy" "app" {
+  role   = aws_iam_role.app.id
+  policy = jsonencode({ Statement = [{ Effect = "Allow", Action = "s3:GetObject", Resource = "*" }] })
+}''')
+        self.assertEqual(st, CheckStatus.PASS)
+
+    def test_wildcard_statement_overridden_by_sid_passes(self):
+        st, _ = self.check('''
+data "aws_iam_policy_document" "narrow" {
+  statement {
+    sid       = "Data"
+    actions   = ["s3:GetObject"]
+    resources = ["*"]
+  }
+}
+data "aws_iam_policy_document" "app" {
+  override_policy_documents = [data.aws_iam_policy_document.narrow.json]
+  statement {
+    sid       = "Data"
+    actions   = ["s3:*"]
+    resources = ["*"]
+  }
+}
+resource "aws_iam_policy" "app" {
+  name   = "app"
+  policy = data.aws_iam_policy_document.app.json
+}''')
+        self.assertEqual(st, CheckStatus.PASS)
+
+    def test_unreadable_policy_is_not_evidence_of_a_wildcard(self):
+        st, _ = self.check(iam_policy('file("${path.module}/app.json")'))
+        self.assertEqual(st, CheckStatus.PASS)
+
+    def test_skips_without_iam_policies(self):
+        st, _ = self.check(BUCKET)
+        self.assertEqual(st, CheckStatus.SKIPPED)
+
+
+class IamPassRoleScopedTest(unittest.TestCase):
+    """aws-iam-passrole-scoped"""
+
+    def check(self, statement):
+        return run(aws_iam_passrole_scoped, hcl(iam_policy(
+            'jsonencode({ Version = "2012-10-17", Statement = [%s] })' % statement)))
+
+    def test_passrole_on_star_fails(self):
+        st, msg = self.check('{ Effect = "Allow", Action = "iam:PassRole", Resource = "*" }')
+        self.assertEqual(st, CheckStatus.FAIL)
+        self.assertIn('aws_iam_policy.app allows iam:PassRole on "*"', msg)
+
+    def test_iam_wildcard_on_star_fails(self):
+        st, _ = self.check('{ Effect = "Allow", Action = "iam:*", Resource = "*" }')
+        self.assertEqual(st, CheckStatus.FAIL)
+
+    def test_single_character_wildcard_matches_passrole(self):
+        st, _ = self.check('{ Effect = "Allow", Action = "iam:PassRol?", Resource = "*" }')
+        self.assertEqual(st, CheckStatus.FAIL)
+
+    def test_every_role_in_the_account_fails(self):
+        st, _ = self.check(
+            '{ Effect = "Allow", Action = "iam:PassRole", Resource = "arn:aws:iam::123456789012:role/*" }')
+        self.assertEqual(st, CheckStatus.FAIL)
+
+    def test_every_role_with_an_interpolated_account_fails(self):
+        st, _ = self.check(
+            '{ Effect = "Allow", Action = "iam:PassRole", '
+            'Resource = "arn:aws:iam::${data.aws_caller_identity.current.account_id}:role/*" }')
+        self.assertEqual(st, CheckStatus.FAIL)
+
+    def test_not_resource_fails(self):
+        st, msg = self.check(
+            '{ Effect = "Allow", Action = "iam:PassRole", NotResource = "arn:aws:iam::123456789012:role/admin" }')
+        self.assertEqual(st, CheckStatus.FAIL)
+        self.assertIn("NotResource", msg)
+
+    def test_not_action_that_leaves_passrole_fails(self):
+        st, _ = self.check('{ Effect = "Allow", NotAction = "s3:*", Resource = "*" }')
+        self.assertEqual(st, CheckStatus.FAIL)
+
+    def test_not_action_that_excludes_passrole_passes(self):
+        st, _ = self.check('{ Effect = "Allow", NotAction = "iam:*", Resource = "*" }')
+        self.assertEqual(st, CheckStatus.PASS)
+
+    def test_specific_role_passes(self):
+        st, _ = self.check('{ Effect = "Allow", Action = "iam:PassRole", Resource = aws_iam_role.app.arn }')
+        self.assertEqual(st, CheckStatus.PASS)
+
+    def test_role_name_prefix_passes(self):
+        # AWS's own PassRole example scopes by a name prefix.
+        st, _ = self.check(
+            '{ Effect = "Allow", Action = "iam:PassRole", Resource = "arn:aws:iam::123456789012:role/EC2-roles-for-XYZ-*" }')
+        self.assertEqual(st, CheckStatus.PASS)
+
+    def test_passed_to_service_condition_does_not_scope_the_roles(self):
+        st, _ = self.check(
+            '{ Effect = "Allow", Action = "iam:PassRole", Resource = "*", '
+            'Condition = { StringEquals = { "iam:PassedToService" = "ec2.amazonaws.com" } } }')
+        self.assertEqual(st, CheckStatus.FAIL)
+
+    def test_deny_passes(self):
+        st, _ = self.check('{ Effect = "Deny", Action = "iam:PassRole", Resource = "*" }')
+        self.assertEqual(st, CheckStatus.PASS)
+
+    def test_policy_document_data_source_is_checked(self):
+        st, _ = run(aws_iam_passrole_scoped, hcl('''
+data "aws_iam_policy_document" "deploy" {
+  statement {
+    actions   = ["iam:PassRole", "ecs:UpdateService"]
+    resources = ["*"]
+  }
+}
+resource "aws_iam_role_policy" "deploy" {
+  role   = aws_iam_role.deploy.id
+  policy = data.aws_iam_policy_document.deploy.json
+}'''))
+        self.assertEqual(st, CheckStatus.FAIL)
+
+    def test_skips_without_iam_policies(self):
+        self.assertEqual(run(aws_iam_passrole_scoped, hcl(BUCKET))[0], CheckStatus.SKIPPED)
+
+
+class AllowedResourceTypesTest(unittest.TestCase):
+    """allowed-resource-types"""
+
+    SRC = BUCKET + '''
+resource "aws_s3_bucket_versioning" "data" {
+  bucket = aws_s3_bucket.data.id
+  versioning_configuration {
+    status = "Enabled"
+  }
+}
+resource "aws_dynamodb_table" "orders" {
+  name     = "orders"
+  hash_key = "id"
+  attribute {
+    name = "id"
+    type = "S"
+  }
+}
+data "aws_iam_policy_document" "unlisted_data_source" {}
+'''
+
+    def check(self, allowed, src=None):
+        return run(allowed_resource_types, hcl(self.SRC if src is None else src),
+                   allowed_resource_types=allowed)
+
+    def test_skips_when_unset(self):
+        self.assertEqual(self.check("")[0], CheckStatus.SKIPPED)
+
+    def test_exact_types_pass(self):
+        st, _ = self.check("aws_s3_bucket, aws_s3_bucket_versioning, aws_dynamodb_table")
+        self.assertEqual(st, CheckStatus.PASS)
+
+    def test_glob_patterns_and_comments_pass(self):
+        st, _ = self.check("aws_s3_*          # S3, including the v4 split resources\naws_dynamodb_table")
+        self.assertEqual(st, CheckStatus.PASS)
+
+    def test_unlisted_type_fails_naming_each_instance(self):
+        st, msg = self.check("aws_s3_*")
+        self.assertEqual(st, CheckStatus.FAIL)
+        self.assertIn("aws_dynamodb_table is not in allowed_resource_types (aws_dynamodb_table.orders)", msg)
+        self.assertNotIn("aws_iam_policy_document", msg)  # data sources create nothing
+
+    def test_message_does_not_depend_on_file_order(self):
+        a, b = 'resource "aws_sqs_queue" "a" {}', 'resource "aws_sqs_queue" "b" {}'
+        for files in ({"a.tf": a, "b.tf": b}, {"b.tf": b, "a.tf": a}):
+            _, msg = self.check("aws_s3_*", src=files)
+            self.assertIn("(aws_sqs_queue.a, aws_sqs_queue.b)", msg)
+
+    def test_skips_without_resources(self):
+        st, _ = self.check("aws_s3_*", src='data "aws_caller_identity" "current" {}')
+        self.assertEqual(st, CheckStatus.SKIPPED)
+
+    def test_skips_without_terraform_data(self):
+        st, _ = run(allowed_resource_types, EMPTY, allowed_resource_types="aws_s3_*")
+        self.assertEqual(st, CheckStatus.SKIPPED)
+
+
+class SwitchedOffResourcesTest(unittest.TestCase):
+    """``count`` and ``for_each`` decide whether a resource exists at all."""
+
+    BUCKET = '''
+resource "aws_s3_bucket" "data" {
+  %s
+  bucket = "acme-data"
+}
+'''
+    SECRET = '''
+resource "aws_secretsmanager_secret" "db" {
+  %s
+  name = "prod/db"
+}
+'''
+    # check -> (the resource it requires a setting on, the resource providing it)
+    SPLIT = {
+        aws_s3_versioning_enabled: (BUCKET, '''
+resource "aws_s3_bucket_versioning" "data" {
+  %s
+  bucket = aws_s3_bucket.data.id
+  versioning_configuration {
+    status = "Enabled"
+  }
+}'''),
+        aws_s3_deny_insecure_transport: (BUCKET, '''
+resource "aws_s3_bucket_policy" "data" {
+  %s
+  bucket = aws_s3_bucket.data.id
+  policy = jsonencode({
+    Statement = [{
+      Effect    = "Deny"
+      Principal = "*"
+      Action    = "s3:*"
+      Resource  = "${aws_s3_bucket.data.arn}/*"
+      Condition = { Bool = { "aws:SecureTransport" = "false" } }
+    }]
+  })
+}'''),
+        aws_s3_abort_incomplete_multipart: (BUCKET, '''
+resource "aws_s3_bucket_lifecycle_configuration" "data" {
+  %s
+  bucket = aws_s3_bucket.data.id
+  rule {
+    id     = "abort-mpu"
+    status = "Enabled"
+    filter {}
+    abort_incomplete_multipart_upload {
+      days_after_initiation = 7
+    }
+  }
+}'''),
+        aws_s3_object_lock_enabled: (BUCKET, '''
+resource "aws_s3_bucket_object_lock_configuration" "data" {
+  %s
+  bucket = aws_s3_bucket.data.id
+  rule {
+    default_retention {
+      mode = "COMPLIANCE"
+      days = 30
+    }
+  }
+}'''),
+        aws_secretsmanager_rotation_enabled: (SECRET, '''
+resource "aws_secretsmanager_secret_rotation" "db" {
+  %s
+  secret_id = aws_secretsmanager_secret.db.id
+  rotation_rules {
+    automatically_after_days = 30
+  }
+}'''),
+    }
+
+    def verdict(self, mod, target="", provider="", extra=""):
+        t, p = self.SPLIT[mod]
+        return run(mod, hcl(t % target + p % provider + extra), object_lock_buckets="data, other")
+
+    def assert_each(self, expected, conditions, sides=("provider",), text=""):
+        for mod in self.SPLIT:
+            for condition in conditions:
+                with self.subTest(check=mod.__name__, condition=condition):
+                    st, msg = self.verdict(mod, **{side: condition for side in sides})
+                    self.assertEqual(st, expected)
+                    self.assertIn(text, msg)
+
+    def test_setting_that_is_never_created_fails(self):
+        self.assert_each(CheckStatus.FAIL, ["count = 0", "for_each = {}"])
+
+    def test_setting_that_is_always_created_passes(self):
+        self.assert_each(CheckStatus.PASS, ["", "count = 1", 'for_each = { a = "b" }'])
+
+    CONDITIONS = ["count = var.on ? 1 : 0", "for_each = var.regions"]
+
+    def test_setting_behind_its_own_condition_is_unverified(self):
+        self.assert_each(CheckStatus.SKIPPED, self.CONDITIONS, text="UNVERIFIED")
+
+    def test_setting_with_the_same_condition_as_its_target_passes(self):
+        self.assert_each(CheckStatus.PASS, self.CONDITIONS, sides=("target", "provider"))
+
+    def test_setting_with_a_narrower_condition_than_its_target_is_unverified(self):
+        for mod in self.SPLIT:
+            with self.subTest(check=mod.__name__):
+                st, _ = self.verdict(mod, "count = var.on ? 1 : 0", "count = var.on && var.strict ? 1 : 0")
+                self.assertEqual(st, CheckStatus.SKIPPED)
+
+    def test_setting_counted_from_its_target_passes(self):
+        st, _ = self.verdict(aws_s3_versioning_enabled, "count = var.on ? 1 : 0", "count = length(aws_s3_bucket.data)")
+        self.assertEqual(st, CheckStatus.PASS)
+
+    def test_missing_setting_still_fails_next_to_an_unverified_one(self):
+        # Check.skip() clears earlier failures, so it can't report the unverified one here.
+        for mod in self.SPLIT:
+            with self.subTest(check=mod.__name__):
+                other = (self.SPLIT[mod][0] % "").replace('"data"', '"other"').replace('"db"', '"other"')
+                other = other.replace("acme-data", "acme-other").replace("prod/db", "prod/other")
+                st, msg = self.verdict(mod, provider="count = var.on ? 1 : 0", extra=other)
+                self.assertEqual(st, CheckStatus.FAIL)
+                self.assertIn(".other", msg)
+                self.assertIn("UNVERIFIED", msg)
+
+    def test_target_behind_a_condition_is_still_checked(self):
+        for mod in self.SPLIT:
+            with self.subTest(check=mod.__name__):
+                target = self.SPLIT[mod][0] % "count = var.on ? 1 : 0"
+                self.assertEqual(run(mod, hcl(target), object_lock_buckets="data")[0], CheckStatus.FAIL)
+
+    def test_resources_that_are_never_created_are_not_checked(self):
+        off = '''
+resource "aws_dynamodb_table" "t" {
+  count = 0
+  name  = "t"
+}
+resource "aws_iam_policy" "admin" {
+  count  = 0
+  name   = "admin"
+  policy = jsonencode({ Statement = [{ Effect = "Allow", Action = "*", Resource = "*" }] })
+}
+resource "aws_secretsmanager_secret_policy" "db" {
+  count      = 0
+  secret_arn = "arn:aws:secretsmanager:us-east-1:111111111111:secret:db"
+  policy     = "{}"
+}
+''' + self.BUCKET % "count = 0" + self.SECRET % "for_each = {}"
+        for mod in (*self.SPLIT, aws_dynamodb_deletion_protection, aws_iam_no_wildcard_actions,
+                    aws_iam_passrole_scoped, aws_secretsmanager_block_public_policy, allowed_resource_types):
+            with self.subTest(check=mod.__name__):
+                st, _ = run(mod, hcl(off), object_lock_buckets="data", allowed_resource_types="aws_sqs_queue")
+                self.assertEqual(st, CheckStatus.SKIPPED)
+
+
+class JsonencodeReaderTest(unittest.TestCase):
+    """policy_documents.parse_hcl_value against hcl2json itself.
+
+    The same object literal is written into a local, which hcl2json renders as
+    structured JSON, and into jsonencode(), which it renders as source text for
+    our reader. The two must agree.
+    """
+
+    SAMPLES = [
+        '{\n  Version = "2012-10-17"\n  Statement = [\n    {\n      Effect = "Deny"\n      Principal = "*"\n'
+        '      Action = "s3:*"\n      Resource = [aws_s3_bucket.b.arn, "${aws_s3_bucket.b.arn}/*"]\n'
+        '      Condition = { Bool = { "aws:SecureTransport" = "false" } }\n    },\n  ]\n}',
+        '{\n  # comment\n  Version = "2012-10-17", // trailing\n  Statement = [{ Effect: "Allow", '
+        'Action: ["iam:PassRole"], Resource: "arn:aws:iam::$${aws:username}:role/*" }]\n}',
+        '{ Statement = [{ Effect = var.e == "a" ? "Allow" : "Deny", Action = [for a in var.x : a], '
+        'Resource = concat(["a"], var.b), Principal = { AWS = ["*"] } }] }',
+        '{ a = 1, b = -2, c = 1.5, d = true, e = null, f = "t\\tq\\"u\\u00e9", '
+        'g = "x-${var.y}-$${z}-%%{w}", h = [], i = {} }',
+        '{ "quoted key" = "v", (var.k) = 1, nested = { deeper = { deepest = [1, [2, [3]]] } } }',
+        '{ list = [\n  "a",\n  "b",\n  var.c,\n] }',
+        '{ fn = format("%s/*", aws_s3_bucket.b.arn), idx = var.list[0], attr = { a = 1 }.a, math = 1 + 2 }',
+        '{ tmpl = "${var.a}${var.b}", nested_str = "${format("%s", "}")}" }',
+        '{ heredoc = <<-EOT\n    line one\n      line two\n    EOT\n  after = "x"\n}',
+        '{ forobj = { for k, v in var.m : k => v }, splat = var.l[*].id, /* c */ z = "z" }',
+        # A newline, not a comma, ends each item: the expression must stop there.
+        '{\n  Effect   = var.effect\n  Action   = "s3:GetObject"\n  Resource = aws_s3_bucket.b.arn # note\n'
+        '  Sid      = lookup(var.sids, "read", "Read")\n}',
+    ]
+
+    def test_reader_matches_hcl2json(self):
+        for sample in self.SAMPLES:
+            with self.subTest(sample=sample[:60]):
+                parsed = parse_hcl('locals {\n  x = %s\n}\nresource "aws_iam_policy" "p" {\n'
+                                   '  policy = jsonencode(%s)\n}\n' % (sample, sample))
+                raw = parsed["resource"]["aws_iam_policy"]["p"][0]["policy"]
+                arg = policy_documents._JSONENCODE.match(raw).group(1)
+                self.assertEqual(policy_documents.parse_hcl_value(arg), parsed["locals"][0]["x"])
+
+    def test_malformed_input_is_rejected(self):
+        for bad in ('{ a = }', '{ a = "x" b = "y" }', '[1, 2', '{ a = "unterminated }'):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                policy_documents.parse_hcl_value(bad)
+
+
+class PolicyDocumentTest(unittest.TestCase):
+    """policy_documents.resolve"""
+
+    def resolve(self, files, module=""):
+        """The Document for aws_iam_policy.p's policy argument."""
+        native = hcl(files).get_node(".iac.native.terraform.files")
+        for m, _, name, cfg in policy_documents.iter_module_resources(native, "aws_iam_policy"):
+            if name == "p" and m == module:
+                return policy_documents.resolve(cfg.get("policy"), m, policy_documents.ModuleIndex(native))
+        raise AssertionError("aws_iam_policy.p not found")
+
+    def summary(self, doc):
+        return [(st.sid, st.action, st.resource) for st in doc.statements]
+
+    def test_json_keeps_interpolations_as_text(self):
+        text = r'{"Sid": "a \"b ${f("x")}", "Id": "$${aws:username} \u00e9", "Resource": ${jsonencode({a = "}"})}}'
+        self.assertEqual(policy_documents._load_json(text), {
+            "Sid": 'a "b ${f("x")}',
+            "Id": "$${aws:username} \u00e9",
+            "Resource": '${jsonencode({a = "}"})}',
+        })
+
+    def test_an_unterminated_interpolation_is_unread(self):
+        doc = policy_documents.resolve('{"Statement": "${x"}', "", None)
+        self.assertFalse(doc.complete)
+
+    # The provider docs' merge examples, with the rendered JSON they document.
+    SOURCE = '''
+data "aws_iam_policy_document" "source" {
+  statement {
+    actions   = ["ec2:*"]
+    resources = ["*"]
+  }
+  statement {
+    sid       = "SidToOverride"
+    actions   = ["s3:*"]
+    resources = ["*"]
+  }
+}
+'''
+
+    def test_provider_example_source_document(self):
+        doc = self.resolve(self.SOURCE + '''
+data "aws_iam_policy_document" "source_document_example" {
+  source_policy_documents = [data.aws_iam_policy_document.source.json]
+  statement {
+    sid       = "SidToOverride"
+    actions   = ["s3:*"]
+    resources = ["arn:aws:s3:::somebucket", "arn:aws:s3:::somebucket/*"]
+  }
+}
+resource "aws_iam_policy" "p" {
+  policy = data.aws_iam_policy_document.source_document_example.json
+}''')
+        self.assertTrue(doc.complete)
+        self.assertEqual(self.summary(doc), [
+            (None, ["ec2:*"], ["*"]),
+            ("SidToOverride", ["s3:*"], ["arn:aws:s3:::somebucket", "arn:aws:s3:::somebucket/*"]),
+        ])
+
+    def test_provider_example_override_document(self):
+        doc = self.resolve('''
+data "aws_iam_policy_document" "override" {
+  statement {
+    sid       = "SidToOverride"
+    actions   = ["s3:*"]
+    resources = ["*"]
+  }
+}
+data "aws_iam_policy_document" "override_policy_document_example" {
+  override_policy_documents = [data.aws_iam_policy_document.override.json]
+  statement {
+    actions   = ["ec2:*"]
+    resources = ["*"]
+  }
+  statement {
+    sid       = "SidToOverride"
+    actions   = ["s3:*"]
+    resources = ["arn:aws:s3:::somebucket", "arn:aws:s3:::somebucket/*"]
+  }
+}
+resource "aws_iam_policy" "p" {
+  policy = data.aws_iam_policy_document.override_policy_document_example.json
+}''')
+        self.assertEqual(self.summary(doc), [
+            (None, ["ec2:*"], ["*"]),
+            ("SidToOverride", ["s3:*"], ["*"]),
+        ])
+
+    def test_provider_example_source_and_override(self):
+        doc = self.resolve('''
+data "aws_iam_policy_document" "source" {
+  statement {
+    sid       = "OverridePlaceholder"
+    actions   = ["ec2:DescribeAccountAttributes"]
+    resources = ["*"]
+  }
+}
+data "aws_iam_policy_document" "override" {
+  statement {
+    sid       = "OverridePlaceholder"
+    actions   = ["s3:GetObject"]
+    resources = ["*"]
+  }
+}
+data "aws_iam_policy_document" "politik" {
+  source_policy_documents   = [data.aws_iam_policy_document.source.json]
+  override_policy_documents = [data.aws_iam_policy_document.override.json]
+}
+resource "aws_iam_policy" "p" {
+  policy = data.aws_iam_policy_document.politik.json
+}''')
+        self.assertEqual(self.summary(doc), [("OverridePlaceholder", ["s3:GetObject"], ["*"])])
+
+    def test_statement_without_effect_defaults_to_allow(self):
+        doc = self.resolve(self.SOURCE + '''
+resource "aws_iam_policy" "p" {
+  policy = data.aws_iam_policy_document.source.json
+}''')
+        self.assertTrue(all(st.effect_is("Allow") for st in doc.statements))
+
+    def test_counted_data_source_and_local_resolve(self):
+        doc = self.resolve(self.SOURCE + '''
+locals {
+  policy_json = data.aws_iam_policy_document.source[0].json
+}
+resource "aws_iam_policy" "p" {
+  policy = local.policy_json
+}''')
+        self.assertEqual(len(doc.statements), 2)
+
+    def test_indexed_local_is_not_mistaken_for_the_whole_map(self):
+        doc = self.resolve('''
+locals {
+  policies = {
+    app = jsonencode({ Statement = [{ Effect = "Allow", Action = "s3:*", Resource = "*" }] })
+  }
+}
+resource "aws_iam_policy" "p" {
+  policy = local.policies["app"]
+}''')
+        self.assertFalse(doc.complete)
+        self.assertEqual(doc.statements, [])
+
+    def test_data_source_in_a_nested_module_resolves(self):
+        doc = self.resolve({
+            "modules/app/iam.tf": 'resource "aws_iam_policy" "p" {\n  policy = data.aws_iam_policy_document.source.json\n}',
+            "modules/app/data.tf": self.SOURCE,
+        }, module="modules/app")
+        self.assertTrue(doc.complete)
+        self.assertEqual(len(doc.statements), 2)
+
+    def test_dynamic_statement_blocks_are_read(self):
+        doc = self.resolve('''
+data "aws_iam_policy_document" "d" {
+  dynamic "statement" {
+    for_each = var.buckets
+    content {
+      actions   = ["s3:*"]
+      resources = ["arn:aws:s3:::${statement.value}/*"]
+    }
+  }
+}
+resource "aws_iam_policy" "p" {
+  policy = data.aws_iam_policy_document.d.json
+}''')
+        self.assertEqual(self.summary(doc), [(None, ["s3:*"], ["arn:aws:s3:::${statement.value}/*"])])
+
+    def test_data_source_resolves_only_within_its_module(self):
+        doc = self.resolve({
+            "app/main.tf": 'resource "aws_iam_policy" "p" {\n  policy = data.aws_iam_policy_document.source.json\n}',
+            "other/main.tf": self.SOURCE,
+        }, module="app")
+        self.assertFalse(doc.complete)
+        self.assertEqual(doc.statements, [])
+
+    def test_unreadable_values_are_incomplete(self):
+        for value in ('file("p.json")', 'var.policy', 'templatefile("p.tpl", {})', 'module.x.json'):
+            with self.subTest(value=value):
+                doc = self.resolve('resource "aws_iam_policy" "p" {\n  policy = %s\n}' % value)
+                self.assertFalse(doc.complete)
+
+    def test_unreadable_source_document_keeps_the_known_statements(self):
+        doc = self.resolve('''
+data "aws_iam_policy_document" "d" {
+  source_policy_documents = [file("base.json")]
+  statement {
+    actions   = ["s3:*"]
+    resources = ["*"]
+  }
+}
+resource "aws_iam_policy" "p" {
+  policy = data.aws_iam_policy_document.d.json
+}''')
+        self.assertFalse(doc.complete)
+        self.assertEqual(self.summary(doc), [(None, ["s3:*"], ["*"])])
 
 
 if __name__ == "__main__":

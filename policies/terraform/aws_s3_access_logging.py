@@ -5,7 +5,7 @@ import posixpath
 import re
 
 from lunar_policy import Check, variable_or_default
-from helpers import as_blocks, references, block
+from helpers import as_blocks, references, block, resource_presence
 
 
 def scoped_resources(native, rtype):
@@ -32,23 +32,6 @@ def terminal_exceptions():
         if not isinstance(reason, str) or not reason.strip():
             raise ValueError("each exception requires an approval reason or reference")
     return value
-
-
-def resource_presence(cfg):
-    """Literal instance presence, or None when source HCL needs evaluation."""
-    if "count" in cfg and "for_each" in cfg:
-        return None
-    if "count" in cfg:
-        count = cfg["count"]
-        if type(count) is int and count >= 0:
-            return count > 0
-        return None
-    if "for_each" in cfg:
-        instances = cfg["for_each"]
-        if isinstance(instances, dict) and not any("${" in key for key in instances):
-            return bool(instances)
-        return None
-    return True
 
 
 def main(node=None):
