@@ -15,15 +15,15 @@ image:
 
     # Install istioctl for offline Istio config validation (istioctl analyze).
     # renovate: datasource=github-releases depName=istio/istio
-    ARG ISTIO_VERSION=1.31.1
+    ARG ISTIO_VERSION=1.31.6
     COPY (+istioctl-bin/istioctl --ISTIO_VERSION=$ISTIO_VERSION) /usr/local/bin/istioctl
 
     ARG VERSION=main
     SAVE IMAGE --push earthly/lunar-lib:istio-$VERSION
 
-# Built from source with current x/crypto, grpc, go-jose and klauspost/compress:
-# the 1.31.1 release binary still carries fixable Highs in all four. Drop the
-# grpc pin once istio moves past it.
+# Built from source with current Go, x/crypto, x/net, go-jose and
+# klauspost/compress: the 1.31.6 release binary ships go1.26.10, which has
+# fixable Highs.
 istioctl-bin:
     FROM golang:1.27-alpine
     RUN apk add --no-cache git
@@ -32,11 +32,12 @@ istioctl-bin:
     WORKDIR /src
     # Commit the bumps and tag the commit vX.Y.Z so Go stamps that as the module
     # version. Otherwise the binary claims a v0.0.0-...+dirty pseudo-version, which
-    # scanners match against every istio CVE since 2019.
-    RUN go get golang.org/x/crypto@latest golang.org/x/net@latest google.golang.org/grpc@v1.83.2 github.com/go-jose/go-jose/v4@latest \
+    # scanners match against every istio CVE since 2019. -f because upstream has
+    # that tag too since 1.31.6.
+    RUN go get golang.org/x/crypto@latest golang.org/x/net@latest github.com/go-jose/go-jose/v4@latest \
             github.com/klauspost/compress@latest && \
         git -c user.name=build -c user.email=build@localhost commit -q -am "bump deps" && \
-        git tag "v${ISTIO_VERSION}" && \
+        git tag -f "v${ISTIO_VERSION}" && \
         CGO_ENABLED=0 go build -trimpath \
             -ldflags "-s -w -X istio.io/istio/pkg/version.buildVersion=${ISTIO_VERSION} -X istio.io/istio/pkg/version.buildStatus=Clean -X istio.io/istio/pkg/version.buildTag=${ISTIO_VERSION}" \
             -o /out/istioctl ./istioctl/cmd/istioctl
