@@ -412,15 +412,24 @@ class LastPushFallbackTest(Base):
         self.assertIn("None of the last 500 default-branch commits pushed an image", result.stderr)
         self.assertIsNone(self.collected(log, ".container_scan"))
 
-    def test_a_failed_lookup_fails_the_run(self):
-        # Exiting 0 would record an empty run and wipe the last re-scan's results.
+    def test_a_failed_lookup_skips_the_commit(self):
+        # Some hubs don't let collector pods reach the SQL API at all.
         self.pushes((self.OLD_SHA, [f"docker push {self.OLD_IMAGE}"]))
         for broken in ("SQL_DOWN", "PSQL_FAIL"):
             with self.subTest(broken):
                 result, log = self.run_script(dict(self.CRON_ENV, **{broken: "1"}))
-                self.assertEqual(result.returncode, 1, msg=result.stderr)
-                self.assertIn("looking up the last commit that pushed one failed", result.stderr)
+                self.assertEqual(result.returncode, 0, msg=result.stderr)
+                self.assertIn("couldn't be looked up in the SQL API", result.stderr)
                 self.assertIsNone(self.collected(log, ".container_scan"))
+
+    def test_a_failed_lookup_never_wipes_the_history(self):
+        # Exiting 0 records an empty run, which replaces the last one and its history.
+        scan = {"source": {"tool": "grype", "integration": "cron"}, "history": [{"vulnerabilities": {"total": 3}}]}
+        self.fixture("main.json", json.dumps(dict(json.loads(self.NO_PUSH_JSON), container_scan=scan)))
+        result, log = self.run_script(dict(self.CRON_ENV, PSQL_FAIL="1"))
+        self.assertEqual(result.returncode, 1, msg=result.stderr)
+        self.assertIn(".container_scan.history is kept", result.stderr)
+        self.assertIsNone(self.collected(log, ".container_scan"))
 
     def test_only_the_default_branch_cron_falls_back(self):
         # The on-push scan and a PR's cron are about one commit's own images.

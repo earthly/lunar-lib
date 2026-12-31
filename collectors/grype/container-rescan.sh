@@ -225,23 +225,27 @@ else
   }
 
   if [ "${#IMAGE_REFS[@]}" -eq 0 ] && [ "$INTEGRATION" = "cron" ] && [ -z "${LUNAR_COMPONENT_PR:-}" ]; then
-    # Fail rather than skip: a run that exits 0 without collecting anything
-    # records an empty result, which replaces the last re-scan's.
-    if ! CANDIDATES=$(last_pushed_commits); then
-      echo "No pushed image found at the latest commit, and looking up the last commit that pushed one failed (see above). Failing the run so the last re-scan's results stay in place; the next scheduled run will try again." >&2
-      exit 1
-    fi
-    while IFS=$'\t' read -r sha cmds; do
-      [ -n "$sha" ] || continue
-      mapfile -t IMAGE_REFS < <(printf '%s' "$cmds" \
-        | jq -c '{containers: {native: {docker: {cicd: {cmds: .}}}}}' | pushed_image_refs)
-      if [ "${#IMAGE_REFS[@]}" -gt 0 ]; then
-        PUSHED_SHA="$sha"
-        echo "No pushed image found at the latest commit; re-scanning what ${sha:0:8} pushed." >&2
-        break
+    if CANDIDATES=$(last_pushed_commits); then
+      while IFS=$'\t' read -r sha cmds; do
+        [ -n "$sha" ] || continue
+        mapfile -t IMAGE_REFS < <(printf '%s' "$cmds" \
+          | jq -c '{containers: {native: {docker: {cicd: {cmds: .}}}}}' | pushed_image_refs)
+        if [ "${#IMAGE_REFS[@]}" -gt 0 ]; then
+          PUSHED_SHA="$sha"
+          echo "No pushed image found at the latest commit; re-scanning what ${sha:0:8} pushed." >&2
+          break
+        fi
+      done <<< "$CANDIDATES"
+      [ -n "$PUSHED_SHA" ] || echo "None of the last 500 default-branch commits pushed an image." >&2
+    else
+      echo "No pushed image found at the latest commit, and the last commit that pushed one couldn't be looked up in the SQL API (see above)." >&2
+      # Exiting 0 without collecting anything still replaces the last re-scan's
+      # record, scan history included. Fail when there is a history to lose.
+      if printf '%s' "$COMPONENT_JSON" | jq -e '.container_scan.history' >/dev/null 2>&1; then
+        echo "Failing the run so .container_scan.history is kept; the next scheduled run will try again." >&2
+        exit 1
       fi
-    done <<< "$CANDIDATES"
-    [ -n "$PUSHED_SHA" ] || echo "None of the last 500 default-branch commits pushed an image." >&2
+    fi
   fi
 fi
 
