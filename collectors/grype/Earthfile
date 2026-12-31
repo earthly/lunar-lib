@@ -15,7 +15,7 @@ image:
 
     # Install Grype
     # renovate: datasource=github-releases depName=anchore/grype extractVersion=^v(?<version>.*)$
-    ARG GRYPE_VERSION=0.120.1
+    ARG GRYPE_VERSION=0.124.0
     COPY (+grype-bin/grype --GRYPE_VERSION=$GRYPE_VERSION) /usr/local/bin/grype
 
     RUN grype version
@@ -33,9 +33,8 @@ image:
     ARG VERSION=main
     SAVE IMAGE --push earthly/lunar-lib:grype-$VERSION
 
-# Built from source: the 0.120.1 release ships go1.26.8, x/net 0.59.0 and
-# brotli 1.2.0, all with fixable criticals, and go-jose 4.1.5,
-# klauspost/compress 1.20.1 and containerd 2.4.1 (CVE-2026-95839), fixable Highs.
+# Built from source: the 0.124.0 release still ships x/net 0.63.0, which has a
+# fixable High (CVE-2026-97044). The rest of the go get list is kept current too.
 grype-bin:
     FROM golang:1.27-alpine
     RUN apk add --no-cache git
