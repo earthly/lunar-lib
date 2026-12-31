@@ -33,6 +33,8 @@ COMPONENT_JSON=""
 RESOLVE_STATE=pinned
 ATTEMPT=0
 WAITED=0
+# The commit whose images are re-scanned, when it isn't the latest one.
+PUSHED_SHA=""
 if [ -n "${LUNAR_VAR_CONTAINER_IMAGE:-}" ]; then
   # shellcheck disable=SC2206
   IMAGE_REFS=(${LUNAR_VAR_CONTAINER_IMAGE//,/ })
@@ -144,8 +146,8 @@ else
   #                             would redden 37% of waves for a legitimate state.
   #
   # The cron re-scan is not dispatched off a record, so it has no race to lose
-  # to, and it runs again on the next tick — it gets a short read retry, never
-  # waits for a ref to appear, and never fails the run.
+  # to: it gets a short read retry, never waits for a ref to appear, and falls
+  # back to the last commit that pushed an image (below).
   #
   # The _TEST_ overrides are a test seam, deliberately NOT declared in `inputs:`
   # — they are not part of the plugin's config surface and cannot be set with
@@ -199,6 +201,48 @@ else
   if [ "$WAITED" -gt 0 ]; then
     echo "Waited ${WAITED}s across ${ATTEMPT} attempt(s) for the pushed-image record to become readable." >&2
   fi
+
+  # The cron re-scan reads the default branch's latest commit, and that commit
+  # may have pushed nothing: a [skip ci] bot commit, a docs change with a
+  # path-filtered build, a build still running. The last image this component
+  # shipped still needs its re-scan, so fall back to the newest commit that
+  # pushed one. The SQL only narrows the candidates, with the patterns of the
+  # container-scan hooks in lunar-collector.yml; pushed_image_refs decides.
+  last_pushed_commits() {
+    local conn
+    conn=$(lunar sql connection-string) || return 1
+    [ -n "$conn" ] || return 1
+    PGCONNECT_TIMEOUT=10 PGOPTIONS='-c statement_timeout=30000' \
+      psql "$conn" --no-align --tuples-only --quiet --field-separator=$'\t' -c "
+        SELECT git_sha, cmds FROM (
+          SELECT git_sha, \"timestamp\", component_json #> '{containers,native,docker,cicd,cmds}' AS cmds
+          FROM public.components
+          WHERE component_id = '$(printf '%s' "$LUNAR_COMPONENT_ID" | sed "s/'/''/g")' AND pr IS NULL
+          ORDER BY \"timestamp\" DESC LIMIT 500
+        ) recent
+        WHERE cmds::text ~ ' push |--push[ \"]|push=true|type=registry'
+        ORDER BY \"timestamp\" DESC LIMIT 5"
+  }
+
+  if [ "${#IMAGE_REFS[@]}" -eq 0 ] && [ "$INTEGRATION" = "cron" ] && [ -z "${LUNAR_COMPONENT_PR:-}" ]; then
+    # Fail rather than skip: a run that exits 0 without collecting anything
+    # records an empty result, which replaces the last re-scan's.
+    if ! CANDIDATES=$(last_pushed_commits); then
+      echo "No pushed image found at the latest commit, and looking up the last commit that pushed one failed (see above). Failing the run so the last re-scan's results stay in place; the next scheduled run will try again." >&2
+      exit 1
+    fi
+    while IFS=$'\t' read -r sha cmds; do
+      [ -n "$sha" ] || continue
+      mapfile -t IMAGE_REFS < <(printf '%s' "$cmds" \
+        | jq -c '{containers: {native: {docker: {cicd: {cmds: .}}}}}' | pushed_image_refs)
+      if [ "${#IMAGE_REFS[@]}" -gt 0 ]; then
+        PUSHED_SHA="$sha"
+        echo "No pushed image found at the latest commit; re-scanning what ${sha:0:8} pushed." >&2
+        break
+      fi
+    done <<< "$CANDIDATES"
+    [ -n "$PUSHED_SHA" ] || echo "None of the last 500 default-branch commits pushed an image." >&2
+  fi
 fi
 
 if [ "${#IMAGE_REFS[@]}" -eq 0 ]; then
@@ -228,8 +272,9 @@ fi
 # Snapshot the current .container_scan into a bounded .container_scan.history[]
 # before overwriting it. Cron only: latest-cron-per-collector replaces that
 # record wholesale so the array cannot self-concatenate, whereas an after-json
-# record would grow it on every push. A failed read skips the re-scan — writing
-# a record without history would replace the last one and wipe the trail.
+# record would grow it on every push. A failed read fails the re-scan: a record
+# without history, even an empty one, would replace the last one and wipe the
+# trail.
 HIST_SIZE="${LUNAR_VAR_CONTAINER_SCAN_HISTORY_SIZE:-0}"
 case "$HIST_SIZE" in ''|*[!0-9]*) HIST_SIZE=0 ;; esac
 [ "$INTEGRATION" = "cron" ] || HIST_SIZE=0
@@ -243,8 +288,8 @@ if [ "$HIST_SIZE" -gt 0 ]; then
   if [ -n "$COMPONENT_JSON" ] && printf '%s' "$COMPONENT_JSON" | jq -e . >/dev/null 2>&1; then
     CUR_SCAN=$(printf '%s' "$COMPONENT_JSON" | jq -c '.container_scan // {}')
   else
-    echo "Scan history: could not read the current Component JSON — skipping this re-scan so the existing .container_scan.history is preserved" >&2
-    exit 0
+    echo "Scan history: could not read the current Component JSON — failing this re-scan so the existing .container_scan.history is preserved" >&2
+    exit 1
   fi
 fi
 
@@ -389,14 +434,17 @@ jq -c '.matches // []' "$PRIMARY_RESULTS" | lunar collect -j ".container_scan.na
 # current. collected_sha is the commit the run was bound to, which on a cron
 # re-scan is the latest ingested default-branch commit, not necessarily the one
 # that built the image: provenance, not identity. The digest is the identity.
+# pushed_sha is there only when the latest commit had pushed no image: it names
+# the earlier commit whose images were scanned instead.
 COLLECTED_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 SOURCE_JSON=$(jq -n --arg version "$GRYPE_VERSION" --arg integration "$INTEGRATION" \
-  --arg collected_at "$COLLECTED_AT" --arg sha "${LUNAR_COMPONENT_GIT_SHA:-}" '{
+  --arg collected_at "$COLLECTED_AT" --arg sha "${LUNAR_COMPONENT_GIT_SHA:-}" --arg pushed_sha "$PUSHED_SHA" '{
   tool: "grype",
   integration: $integration,
   collected_at: $collected_at
 } + (if $version != "" then {version: $version} else {} end)
-  + (if $sha != "" then {collected_sha: $sha} else {} end)')
+  + (if $sha != "" then {collected_sha: $sha} else {} end)
+  + (if $pushed_sha != "" then {pushed_sha: $pushed_sha} else {} end)')
 
 # A compact entry: source, the ref and digest it described, counts, summary. No
 # findings[]/images[]/native — the hub concatenates those across the code+cron

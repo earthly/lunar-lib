@@ -110,9 +110,26 @@ class Base(unittest.TestCase):
                   cat "$MOCK_DIR/main.json"
                   exit 0
                 fi
+                if [ "$1" = "sql" ] && [ "$2" = "connection-string" ]; then
+                  if [ -n "$SQL_DOWN" ]; then echo "Error: rpc error" >&2; exit 1; fi
+                  echo "postgres://sqlapi_user@stub/hub"; exit 0
+                fi
                 printf 'ARGS: %s\\n' "$*" >> "$CAPTURE"
                 data="$(cat)"
                 if [ -n "$data" ]; then printf 'STDIN: %s\\n' "$data" >> "$CAPTURE"; fi
+                """
+            ),
+        )
+        # psql stub: the default-branch commits that recorded a push, newest first,
+        # as `sha<TAB>cmds`. No fixture means none did.
+        self._stub(
+            "psql",
+            textwrap.dedent(
+                """\
+                #!/bin/sh
+                printf 'PSQL: %s\\n' "$(printf '%s' "$*" | tr '\\n' ' ')" >> "$CAPTURE"
+                if [ -n "$PSQL_FAIL" ]; then echo "psql: error: connection refused" >&2; exit 2; fi
+                if [ -f "$MOCK_DIR/pushes.tsv" ]; then cat "$MOCK_DIR/pushes.tsv"; fi
                 """
             ),
         )
@@ -301,7 +318,7 @@ class SkipSafetyTest(Base):
         # it is no longer reported as "no pushed container image", which is the
         # conflation ENG-1831 fixes. See ResolveRaceTest for the after-json leg,
         # where the same failure IS fatal because the wave is fire-once.
-        self._stub("lunar", "#!/bin/sh\nexit 1\n")
+        self._stub("lunar", '#!/bin/sh\n[ "$1" = "sql" ] && echo postgres://stub && exit 0\nexit 1\n')
         result, _ = self.run_script(dict(
             self.CRON_ENV,
             LUNAR_CONTAINER_SCAN_TEST_READ_BUDGET="2",
@@ -318,6 +335,113 @@ class SkipSafetyTest(Base):
         self.assertEqual(result.returncode, 0, msg=result.stderr)
         self.assertEqual(self.getjson_calls(log), [])
         self.assertIn("Scanning image: ghcr.io/acme/api:v1", result.stderr)
+
+
+class LastPushFallbackTest(Base):
+    """ENG-2040. main's latest commit often pushes nothing: a [skip ci] bot
+    commit that pins the deploy, a docs change with a path-filtered build. The
+    cron re-scan resolved its images from that commit alone, so it skipped every
+    night until an image push was the latest commit again, and each skip
+    recorded an empty run that replaced the previous re-scan's results.
+    """
+
+    OLD_SHA = "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"
+    OLD_IMAGE = "earthly/lunar-hub:main-a1b2c3d4"
+
+    def setUp(self):
+        super().setUp()
+        self.fixture("main.json", self.NO_PUSH_JSON)
+
+    def pushes(self, *commits):
+        """The lookup's rows: (sha, [docker commands]), newest first."""
+        self.fixture("pushes.tsv", "".join(
+            f"{sha}\t{json.dumps([{'cmd': c} for c in cmds])}\n" for sha, cmds in commits))
+
+    @staticmethod
+    def lookups(log):
+        return [ln for ln in log.splitlines() if ln.startswith("PSQL:")]
+
+    def test_the_last_pushed_image_is_rescanned(self):
+        self.pushes((self.OLD_SHA, ["docker build -t app .", f"docker push {self.OLD_IMAGE}"]))
+        result, log = self.run_script(dict(self.CRON_ENV))
+        self.assertEqual(result.returncode, 0, msg=result.stderr)
+        self.assertIn("re-scanning what a1b2c3d4 pushed", result.stderr)
+        scan = self.collected(log, ".container_scan")
+        self.assertEqual([i["image"] for i in scan["images"]], [self.OLD_IMAGE])
+        # The run still belongs to the latest commit; pushed_sha says whose image it is.
+        self.assertEqual(scan["source"]["collected_sha"], "deadbeef")
+        self.assertEqual(scan["source"]["pushed_sha"], self.OLD_SHA)
+
+    def test_a_commit_whose_command_names_no_ref_is_passed_over(self):
+        # The SQL filter is only a prefilter: a push with no resolvable ref is not a target.
+        self.pushes(("f" * 40, ["docker buildx build --push ."]),
+                    (self.OLD_SHA, [f"docker buildx build --push -t {self.OLD_IMAGE} ."]))
+        _, log = self.run_script(dict(self.CRON_ENV))
+        scan = self.collected(log, ".container_scan")
+        self.assertEqual(scan["image"], self.OLD_IMAGE)
+        self.assertEqual(scan["source"]["pushed_sha"], self.OLD_SHA)
+
+    def test_a_latest_commit_that_pushed_needs_no_lookup(self):
+        self.fixture("main.json", self.MAIN_JSON)
+        self.pushes((self.OLD_SHA, [f"docker push {self.OLD_IMAGE}"]))
+        _, log = self.run_script(dict(self.CRON_ENV))
+        self.assertEqual(self.lookups(log), [])
+        scan = self.collected(log, ".container_scan")
+        self.assertEqual(scan["image"], self.MAIN_IMAGE)
+        self.assertNotIn("pushed_sha", scan["source"])
+
+    def test_a_latest_commit_with_no_data_of_its_own_falls_back_too(self):
+        # A monorepo component the commit didn't touch: get-json has nothing to return.
+        self.pushes((self.OLD_SHA, [f"docker push {self.OLD_IMAGE}"]))
+        forever = os.path.join(self.tmp, "fail")
+        with open(forever, "w") as f:
+            f.write("-1")
+        _, log = self.run_script(dict(
+            self.CRON_ENV, GETJSON_FAIL=forever,
+            LUNAR_CONTAINER_SCAN_TEST_READ_BUDGET="1", LUNAR_CONTAINER_SCAN_TEST_BACKOFF_STEP="1"))
+        self.assertEqual(self.collected(log, ".container_scan")["image"], self.OLD_IMAGE)
+
+    def test_a_component_that_never_pushed_is_skipped(self):
+        result, log = self.run_script(dict(self.CRON_ENV))
+        self.assertEqual(result.returncode, 0, msg=result.stderr)
+        self.assertEqual(len(self.lookups(log)), 1, msg=log)
+        self.assertIn("None of the last 500 default-branch commits pushed an image", result.stderr)
+        self.assertIsNone(self.collected(log, ".container_scan"))
+
+    def test_a_failed_lookup_fails_the_run(self):
+        # Exiting 0 would record an empty run and wipe the last re-scan's results.
+        self.pushes((self.OLD_SHA, [f"docker push {self.OLD_IMAGE}"]))
+        for broken in ("SQL_DOWN", "PSQL_FAIL"):
+            with self.subTest(broken):
+                result, log = self.run_script(dict(self.CRON_ENV, **{broken: "1"}))
+                self.assertEqual(result.returncode, 1, msg=result.stderr)
+                self.assertIn("looking up the last commit that pushed one failed", result.stderr)
+                self.assertIsNone(self.collected(log, ".container_scan"))
+
+    def test_only_the_default_branch_cron_falls_back(self):
+        # The on-push scan and a PR's cron are about one commit's own images.
+        self.pushes((self.OLD_SHA, [f"docker push {self.OLD_IMAGE}"]))
+        self.fixture("pr.json", self.NO_PUSH_JSON)
+        on_push = dict(self.CRON_ENV, LUNAR_COLLECTOR_NAME=self.PR_ENV["LUNAR_COLLECTOR_NAME"])
+        for env in (on_push, dict(self.CRON_ENV, LUNAR_COMPONENT_PR="7")):
+            with self.subTest(env):
+                result, log = self.run_script(dict(env, LUNAR_CONTAINER_SCAN_TEST_RESOLVE_BUDGET="0"))
+                self.assertEqual(result.returncode, 0, msg=result.stderr)
+                self.assertEqual(self.lookups(log), [])
+                self.assertIsNone(self.collected(log, ".container_scan"))
+
+    def test_history_still_comes_from_the_latest_commit(self):
+        prior = {"source": {"tool": "grype", "integration": "cron", "collected_at": "2026-09-10T03:00:00Z"},
+                 "image": self.OLD_IMAGE, "vulnerabilities": {"total": 3}, "summary": {"has_high": True}}
+        self.fixture("main.json", json.dumps(dict(json.loads(self.NO_PUSH_JSON), container_scan=prior)))
+        self.pushes((self.OLD_SHA, [f"docker push {self.OLD_IMAGE}"]))
+        _, log = self.run_script(dict(self.CRON_ENV, LUNAR_VAR_CONTAINER_SCAN_HISTORY_SIZE="5"))
+        self.assertEqual(self.collected(log, ".container_scan")["history"], [prior])
+
+    def test_the_component_name_is_escaped(self):
+        self.run_script(dict(self.CRON_ENV, LUNAR_COMPONENT_ID="github.com/acme/o'brien"))
+        with open(self.capture) as f:
+            self.assertIn("component_id = 'github.com/acme/o''brien'", f.read())
 
 
 class MultiImageTest(Base):
@@ -716,9 +840,10 @@ class ScanHistoryTest(Base):
         _, log = self.run_ok(env)
         self.assertEqual(self.getjson_calls(log), [])
 
-    def test_an_unreadable_component_json_skips_instead_of_wiping_history(self):
+    def test_an_unreadable_component_json_fails_instead_of_wiping_history(self):
         # The cron record is replaced wholesale: writing one without history
-        # destroys the trail. Skip, keep the last good record, retry next tick.
+        # destroys the trail, and so does the empty record of a run that exits 0.
+        # Fail, keep the last good record, retry next tick.
         self._stub(
             "lunar",
             "#!/bin/sh\n"
@@ -727,8 +852,9 @@ class ScanHistoryTest(Base):
         )
         env = dict(self.CRON_ENV, LUNAR_VAR_CONTAINER_IMAGE="ghcr.io/acme/api:v1",
                    LUNAR_VAR_CONTAINER_SCAN_HISTORY_SIZE="5")
-        result, log = self.run_ok(env)
-        self.assertIn("skipping this re-scan", result.stderr)
+        result, log = self.run_script(env)
+        self.assertEqual(result.returncode, 1, msg=result.stderr)
+        self.assertIn("failing this re-scan", result.stderr)
         self.assertIsNone(self.collected(log, ".container_scan"))
         # It bails before paying for the scan, too.
         self.assertNotIn("Scanning image:", result.stderr)
@@ -887,6 +1013,7 @@ class ResolveRaceTest(Base):
               echo "      --git-sha string   The specific git SHA" >&2
               exit 1
             fi
+            if [ "$1" = "sql" ]; then echo postgres://stub; fi
             """))
         env = dict(self.CRON_ENV, **self.FAST)
         result, _ = self.run_script(env)

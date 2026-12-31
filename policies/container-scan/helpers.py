@@ -44,6 +44,10 @@ def scan_snapshots(check):
     verdict. When one scanner recorded several complete scans of the same
     images here, only the newest counts.
 
+    A scheduled rescan at a commit that had pushed no image covers an earlier
+    commit's images instead and names that commit in `source.pushed_sha`. It
+    counts only while this commit has no scan of its own.
+
     Returns the merged value instead when no record here carries scan results
     (nothing was scanned at this commit), when a record splits counts and
     findings across writes, or when no record has `source.collected_at`
@@ -59,6 +63,13 @@ def scan_snapshots(check):
         r for r in records
         if isinstance(r, dict) and any(k in r for k in ("vulnerabilities", "summary", "findings"))
     ]
+    own = [s for s in scans if not (s.get("source") or {}).get("pushed_sha")]
+    if own:
+        scans = own
+    elif scans:
+        # This commit may still push and scan its own images. Nothing writes this
+        # path, so the lookup keeps the check pending until collection is over.
+        check.exists(".container_scan.own_scan")
     if (
         not scans
         or any("vulnerabilities" not in s and "summary" not in s for s in scans)
