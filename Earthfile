@@ -100,6 +100,7 @@ test:
     BUILD ./collectors/shell+test
     BUILD ./collectors/codeql+test
     BUILD ./collectors/terraform+test
+    BUILD ./collectors/golang+test
     BUILD ./collectors/java+test
     BUILD --pass-args ./collectors/nodejs+test
     BUILD --pass-args ./collectors/pagerduty+test

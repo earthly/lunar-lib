@@ -1,0 +1,32 @@
+{"Time":"2026-12-31T18:53:21.453673157Z","Action":"start","Package":"example.com/shop/bench"}
+{"Time":"2026-12-31T18:53:21.458430353Z","Action":"run","Package":"example.com/shop/bench","Test":"TestSum"}
+{"Time":"2026-12-31T18:53:21.458479816Z","Action":"output","Package":"example.com/shop/bench","Test":"TestSum","Output":"=== RUN   TestSum\n","OutputType":"frame"}
+{"Time":"2026-12-31T18:53:21.458505901Z","Action":"output","Package":"example.com/shop/bench","Test":"TestSum","Output":"--- PASS: TestSum (0.00s)\n","OutputType":"frame"}
+{"Time":"2026-12-31T18:53:21.458510491Z","Action":"pass","Package":"example.com/shop/bench","Test":"TestSum","Elapsed":0}
+{"Time":"2026-12-31T18:53:21.458516039Z","Action":"run","Package":"example.com/shop/bench","Test":"FuzzSum"}
+{"Time":"2026-12-31T18:53:21.458518299Z","Action":"output","Package":"example.com/shop/bench","Test":"FuzzSum","Output":"=== RUN   FuzzSum\n","OutputType":"frame"}
+{"Time":"2026-12-31T18:53:21.458521708Z","Action":"run","Package":"example.com/shop/bench","Test":"FuzzSum/seed#0"}
+{"Time":"2026-12-31T18:53:21.458523888Z","Action":"output","Package":"example.com/shop/bench","Test":"FuzzSum/seed#0","Output":"=== RUN   FuzzSum/seed#0\n","OutputType":"frame"}
+{"Time":"2026-12-31T18:53:21.458529954Z","Action":"output","Package":"example.com/shop/bench","Test":"FuzzSum/seed#0","Output":"--- PASS: FuzzSum/seed#0 (0.00s)\n","OutputType":"frame"}
+{"Time":"2026-12-31T18:53:21.45853282Z","Action":"pass","Package":"example.com/shop/bench","Test":"FuzzSum/seed#0","Elapsed":0}
+{"Time":"2026-12-31T18:53:21.458535788Z","Action":"output","Package":"example.com/shop/bench","Test":"FuzzSum","Output":"--- PASS: FuzzSum (0.00s)\n","OutputType":"frame"}
+{"Time":"2026-12-31T18:53:21.458538402Z","Action":"pass","Package":"example.com/shop/bench","Test":"FuzzSum","Elapsed":0}
+{"Time":"2026-12-31T18:53:21.458540786Z","Action":"run","Package":"example.com/shop/bench","Test":"ExampleSum"}
+{"Time":"2026-12-31T18:53:21.458542998Z","Action":"output","Package":"example.com/shop/bench","Test":"ExampleSum","Output":"=== RUN   ExampleSum\n","OutputType":"frame"}
+{"Time":"2026-12-31T18:53:21.458628494Z","Action":"output","Package":"example.com/shop/bench","Test":"ExampleSum","Output":"--- PASS: ExampleSum (0.00s)\n","OutputType":"frame"}
+{"Time":"2026-12-31T18:53:21.458632473Z","Action":"pass","Package":"example.com/shop/bench","Test":"ExampleSum","Elapsed":0}
+{"Time":"2026-12-31T18:53:21.459221855Z","Action":"output","Package":"example.com/shop/bench","Output":"goos: linux\n"}
+{"Time":"2026-12-31T18:53:21.459235227Z","Action":"output","Package":"example.com/shop/bench","Output":"goarch: amd64\n"}
+{"Time":"2026-12-31T18:53:21.459237939Z","Action":"output","Package":"example.com/shop/bench","Output":"pkg: example.com/shop/bench\n"}
+{"Time":"2026-12-31T18:53:21.459243287Z","Action":"output","Package":"example.com/shop/bench","Output":"cpu: Intel(R) Xeon(R) Platinum 8488C\n"}
+{"Time":"2026-12-31T18:53:21.459248405Z","Action":"run","Package":"example.com/shop/bench","Test":"BenchmarkSum"}
+{"Time":"2026-12-31T18:53:21.459252016Z","Action":"output","Package":"example.com/shop/bench","Test":"BenchmarkSum","Output":"=== RUN   BenchmarkSum\n","OutputType":"frame"}
+{"Time":"2026-12-31T18:53:21.45925497Z","Action":"output","Package":"example.com/shop/bench","Test":"BenchmarkSum","Output":"BenchmarkSum\n"}
+{"Time":"2026-12-31T18:53:21.459718107Z","Action":"run","Package":"example.com/shop/bench","Test":"BenchmarkSum/small"}
+{"Time":"2026-12-31T18:53:21.459737201Z","Action":"output","Package":"example.com/shop/bench","Test":"BenchmarkSum/small","Output":"=== RUN   BenchmarkSum/small\n","OutputType":"frame"}
+{"Time":"2026-12-31T18:53:21.459767641Z","Action":"output","Package":"example.com/shop/bench","Test":"BenchmarkSum/small","Output":"BenchmarkSum/small\n"}
+{"Time":"2026-12-31T18:53:21.46011177Z","Action":"output","Package":"example.com/shop/bench","Test":"BenchmarkSum/small","Output":"    bench_test.go:11: logged\n"}
+{"Time":"2026-12-31T18:53:21.460144027Z","Action":"output","Package":"example.com/shop/bench","Test":"BenchmarkSum/small","Output":"BenchmarkSum/small-8         \t       1\t     33903 ns/op\n"}
+{"Time":"2026-12-31T18:53:21.460161703Z","Action":"output","Package":"example.com/shop/bench","Output":"PASS\n","OutputType":"frame"}
+{"Time":"2026-12-31T18:53:21.460360121Z","Action":"output","Package":"example.com/shop/bench","Output":"ok  \texample.com/shop/bench\t0.006s\n"}
+{"Time":"2026-12-31T18:53:21.460385189Z","Action":"pass","Package":"example.com/shop/bench","Elapsed":0.007}

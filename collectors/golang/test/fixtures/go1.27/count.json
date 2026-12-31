@@ -1,0 +1,46 @@
+{"Time":"2026-12-31T18:53:21.368106274Z","Action":"start","Package":"example.com/shop/flaky"}
+{"Time":"2026-12-31T18:53:21.371573478Z","Action":"run","Package":"example.com/shop/flaky","Test":"TestStable"}
+{"Time":"2026-12-31T18:53:21.371621951Z","Action":"output","Package":"example.com/shop/flaky","Test":"TestStable","Output":"=== RUN   TestStable\n","OutputType":"frame"}
+{"Time":"2026-12-31T18:53:21.371642644Z","Action":"output","Package":"example.com/shop/flaky","Test":"TestStable","Output":"--- PASS: TestStable (0.00s)\n","OutputType":"frame"}
+{"Time":"2026-12-31T18:53:21.371648155Z","Action":"pass","Package":"example.com/shop/flaky","Test":"TestStable","Elapsed":0}
+{"Time":"2026-12-31T18:53:21.37165487Z","Action":"run","Package":"example.com/shop/flaky","Test":"TestFlaky"}
+{"Time":"2026-12-31T18:53:21.371656993Z","Action":"output","Package":"example.com/shop/flaky","Test":"TestFlaky","Output":"=== RUN   TestFlaky\n","OutputType":"frame"}
+{"Time":"2026-12-31T18:53:21.371663131Z","Action":"output","Package":"example.com/shop/flaky","Test":"TestFlaky","Output":"    flaky_test.go:13: connection reset\n","OutputType":"error"}
+{"Time":"2026-12-31T18:53:21.371666649Z","Action":"output","Package":"example.com/shop/flaky","Test":"TestFlaky","Output":"--- FAIL: TestFlaky (0.00s)\n","OutputType":"frame"}
+{"Time":"2026-12-31T18:53:21.371669271Z","Action":"fail","Package":"example.com/shop/flaky","Test":"TestFlaky","Elapsed":0}
+{"Time":"2026-12-31T18:53:21.371671721Z","Action":"run","Package":"example.com/shop/flaky","Test":"TestTable"}
+{"Time":"2026-12-31T18:53:21.371673625Z","Action":"output","Package":"example.com/shop/flaky","Test":"TestTable","Output":"=== RUN   TestTable\n","OutputType":"frame"}
+{"Time":"2026-12-31T18:53:21.37167639Z","Action":"run","Package":"example.com/shop/flaky","Test":"TestTable/stable"}
+{"Time":"2026-12-31T18:53:21.371678476Z","Action":"output","Package":"example.com/shop/flaky","Test":"TestTable/stable","Output":"=== RUN   TestTable/stable\n","OutputType":"frame"}
+{"Time":"2026-12-31T18:53:21.37168148Z","Action":"output","Package":"example.com/shop/flaky","Test":"TestTable/stable","Output":"--- PASS: TestTable/stable (0.00s)\n","OutputType":"frame"}
+{"Time":"2026-12-31T18:53:21.371684156Z","Action":"pass","Package":"example.com/shop/flaky","Test":"TestTable/stable","Elapsed":0}
+{"Time":"2026-12-31T18:53:21.371686976Z","Action":"run","Package":"example.com/shop/flaky","Test":"TestTable/flaky"}
+{"Time":"2026-12-31T18:53:21.371689175Z","Action":"output","Package":"example.com/shop/flaky","Test":"TestTable/flaky","Output":"=== RUN   TestTable/flaky\n","OutputType":"frame"}
+{"Time":"2026-12-31T18:53:21.371691701Z","Action":"output","Package":"example.com/shop/flaky","Test":"TestTable/flaky","Output":"    flaky_test.go:13: connection reset\n","OutputType":"error"}
+{"Time":"2026-12-31T18:53:21.371695807Z","Action":"output","Package":"example.com/shop/flaky","Test":"TestTable/flaky","Output":"--- FAIL: TestTable/flaky (0.00s)\n","OutputType":"frame"}
+{"Time":"2026-12-31T18:53:21.371698235Z","Action":"fail","Package":"example.com/shop/flaky","Test":"TestTable/flaky","Elapsed":0}
+{"Time":"2026-12-31T18:53:21.371701132Z","Action":"output","Package":"example.com/shop/flaky","Test":"TestTable","Output":"--- FAIL: TestTable (0.00s)\n","OutputType":"frame"}
+{"Time":"2026-12-31T18:53:21.371703605Z","Action":"fail","Package":"example.com/shop/flaky","Test":"TestTable","Elapsed":0}
+{"Time":"2026-12-31T18:53:21.371706225Z","Action":"run","Package":"example.com/shop/flaky","Test":"TestStable"}
+{"Time":"2026-12-31T18:53:21.371708539Z","Action":"output","Package":"example.com/shop/flaky","Test":"TestStable","Output":"=== RUN   TestStable\n","OutputType":"frame"}
+{"Time":"2026-12-31T18:53:21.371712297Z","Action":"output","Package":"example.com/shop/flaky","Test":"TestStable","Output":"--- PASS: TestStable (0.00s)\n","OutputType":"frame"}
+{"Time":"2026-12-31T18:53:21.371715147Z","Action":"pass","Package":"example.com/shop/flaky","Test":"TestStable","Elapsed":0}
+{"Time":"2026-12-31T18:53:21.371717984Z","Action":"run","Package":"example.com/shop/flaky","Test":"TestFlaky"}
+{"Time":"2026-12-31T18:53:21.371727353Z","Action":"output","Package":"example.com/shop/flaky","Test":"TestFlaky","Output":"=== RUN   TestFlaky\n","OutputType":"frame"}
+{"Time":"2026-12-31T18:53:21.371733343Z","Action":"output","Package":"example.com/shop/flaky","Test":"TestFlaky","Output":"--- PASS: TestFlaky (0.00s)\n","OutputType":"frame"}
+{"Time":"2026-12-31T18:53:21.37173662Z","Action":"pass","Package":"example.com/shop/flaky","Test":"TestFlaky","Elapsed":0}
+{"Time":"2026-12-31T18:53:21.3717388Z","Action":"run","Package":"example.com/shop/flaky","Test":"TestTable"}
+{"Time":"2026-12-31T18:53:21.371756359Z","Action":"output","Package":"example.com/shop/flaky","Test":"TestTable","Output":"=== RUN   TestTable\n","OutputType":"frame"}
+{"Time":"2026-12-31T18:53:21.37175909Z","Action":"run","Package":"example.com/shop/flaky","Test":"TestTable/stable"}
+{"Time":"2026-12-31T18:53:21.371761151Z","Action":"output","Package":"example.com/shop/flaky","Test":"TestTable/stable","Output":"=== RUN   TestTable/stable\n","OutputType":"frame"}
+{"Time":"2026-12-31T18:53:21.371764001Z","Action":"output","Package":"example.com/shop/flaky","Test":"TestTable/stable","Output":"--- PASS: TestTable/stable (0.00s)\n","OutputType":"frame"}
+{"Time":"2026-12-31T18:53:21.371766664Z","Action":"pass","Package":"example.com/shop/flaky","Test":"TestTable/stable","Elapsed":0}
+{"Time":"2026-12-31T18:53:21.371769014Z","Action":"run","Package":"example.com/shop/flaky","Test":"TestTable/flaky"}
+{"Time":"2026-12-31T18:53:21.371771087Z","Action":"output","Package":"example.com/shop/flaky","Test":"TestTable/flaky","Output":"=== RUN   TestTable/flaky\n","OutputType":"frame"}
+{"Time":"2026-12-31T18:53:21.371774385Z","Action":"output","Package":"example.com/shop/flaky","Test":"TestTable/flaky","Output":"--- PASS: TestTable/flaky (0.00s)\n","OutputType":"frame"}
+{"Time":"2026-12-31T18:53:21.371776836Z","Action":"pass","Package":"example.com/shop/flaky","Test":"TestTable/flaky","Elapsed":0}
+{"Time":"2026-12-31T18:53:21.371780293Z","Action":"output","Package":"example.com/shop/flaky","Test":"TestTable","Output":"--- PASS: TestTable (0.00s)\n","OutputType":"frame"}
+{"Time":"2026-12-31T18:53:21.371782813Z","Action":"pass","Package":"example.com/shop/flaky","Test":"TestTable","Elapsed":0}
+{"Time":"2026-12-31T18:53:21.37178539Z","Action":"output","Package":"example.com/shop/flaky","Output":"FAIL\n","OutputType":"frame"}
+{"Time":"2026-12-31T18:53:21.376694309Z","Action":"output","Package":"example.com/shop/flaky","Output":"FAIL\texample.com/shop/flaky\t0.008s\n","OutputType":"frame"}
+{"Time":"2026-12-31T18:53:21.376723167Z","Action":"fail","Package":"example.com/shop/flaky","Elapsed":0.009}

@@ -7,12 +7,12 @@ from lunar_policy import CheckStatus, Node
 from passing import check_passing
 
 
-def run(job, all_passing, attempt=1, run_id="100", step=4, pipeline="CI", failed=None, total=10):
+def run(job, all_passing, attempt=1, run_id="100", step=4, pipeline="CI", failed=None, total=10, **extra):
     failed = (0 if all_passing else 1) if failed is None else failed
     return {
         "pipeline": pipeline, "run_id": run_id, "attempt": attempt, "job": job, "step": step,
         "total": total, "passed": total - failed, "failed": failed, "skipped": 0,
-        "all_passing": all_passing,
+        "all_passing": all_passing, **extra,
     }
 
 
@@ -60,6 +60,25 @@ class TestPassing(unittest.TestCase):
     def test_all_runs_passing(self):
         c = check({"all_passing": True, "runs": [run("unit", True), run("integration", True, step=5)]})
         self.assertEqual(c.status, CheckStatus.PASS)
+
+    def test_says_why_a_build_failed(self):
+        for fields, reason in [
+            ({"failed": 2, "exit_code": 1}, "2 of 10 failed"),
+            ({"failed": 0, "package_errors": 1, "exit_code": 1}, "1 package didn't build or run"),
+            ({"failed": 1, "package_errors": 2}, "1 of 10 failed, 2 packages didn't build or run"),
+            ({"failed": 0, "incomplete": True}, "test output incomplete"),
+            ({"failed": 0, "incomplete": True, "exit_code": 137}, "test output incomplete, exit code 137"),
+            ({"failed": 0, "package_errors": 0, "exit_code": 2}, "exit code 2"),
+            ({"failed": 0}, "0 of 10 failed"),
+        ]:
+            with self.subTest(reason):
+                c = check({"runs": [run("test", False, **fields)]})
+                self.assertEqual(c.status, CheckStatus.FAIL)
+                self.assertIn(f"CI / test ({reason}).", c.failure_reasons[0])
+
+    def test_run_without_counts(self):
+        c = check({"runs": [{"all_passing": False}]})
+        self.assertIn("CI (? of ? failed)", c.failure_reasons[0])
 
     def test_falls_back_to_all_passing_without_runs(self):
         self.assertEqual(check({"all_passing": True}).status, CheckStatus.PASS)

@@ -1,0 +1,10 @@
+{"Time":"2026-12-31T18:53:16.970254019Z","Action":"run","Package":"example.com/shop/unfinished","Test":"TestPrints"}
+{"Time":"2026-12-31T18:53:16.970390856Z","Action":"output","Package":"example.com/shop/unfinished","Test":"TestPrints","Output":"=== RUN   TestPrints\n"}
+{"Time":"2026-12-31T18:53:16.97040017Z","Action":"output","Package":"example.com/shop/unfinished","Test":"TestPrints","Output":"no newline--- PASS: TestPrints (0.00s)\n"}
+{"Time":"2026-12-31T18:53:16.970404459Z","Action":"run","Package":"example.com/shop/unfinished","Test":"TestQuiet"}
+{"Time":"2026-12-31T18:53:16.970406791Z","Action":"output","Package":"example.com/shop/unfinished","Test":"TestQuiet","Output":"=== RUN   TestQuiet\n"}
+{"Time":"2026-12-31T18:53:16.970412771Z","Action":"output","Package":"example.com/shop/unfinished","Test":"TestQuiet","Output":"--- PASS: TestQuiet (0.00s)\n"}
+{"Time":"2026-12-31T18:53:16.970414844Z","Action":"pass","Package":"example.com/shop/unfinished","Test":"TestQuiet","Elapsed":0}
+{"Time":"2026-12-31T18:53:16.970419159Z","Action":"output","Package":"example.com/shop/unfinished","Output":"PASS\n"}
+{"Time":"2026-12-31T18:53:16.970817568Z","Action":"output","Package":"example.com/shop/unfinished","Output":"ok  \texample.com/shop/unfinished\t0.003s\n"}
+{"Time":"2026-12-31T18:53:16.97122982Z","Action":"pass","Package":"example.com/shop/unfinished","Elapsed":0.005}

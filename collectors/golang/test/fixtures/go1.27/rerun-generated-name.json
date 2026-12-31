@@ -1,0 +1,22 @@
+{"Time":"2026-12-31T18:53:21.446142073Z","Action":"start","Package":"example.com/shop/generated"}
+{"Time":"2026-12-31T18:53:21.448077781Z","Action":"run","Package":"example.com/shop/generated","Test":"TestSync"}
+{"Time":"2026-12-31T18:53:21.448111971Z","Action":"output","Package":"example.com/shop/generated","Test":"TestSync","Output":"=== RUN   TestSync\n","OutputType":"frame"}
+{"Time":"2026-12-31T18:53:21.448127367Z","Action":"run","Package":"example.com/shop/generated","Test":"TestSync/run-dnz58z40z52c"}
+{"Time":"2026-12-31T18:53:21.448130709Z","Action":"output","Package":"example.com/shop/generated","Test":"TestSync/run-dnz58z40z52c","Output":"=== RUN   TestSync/run-dnz58z40z52c\n","OutputType":"frame"}
+{"Time":"2026-12-31T18:53:21.448143392Z","Action":"output","Package":"example.com/shop/generated","Test":"TestSync/run-dnz58z40z52c","Output":"    generated_test.go:14: connection reset\n","OutputType":"error"}
+{"Time":"2026-12-31T18:53:21.448150125Z","Action":"output","Package":"example.com/shop/generated","Test":"TestSync/run-dnz58z40z52c","Output":"--- FAIL: TestSync/run-dnz58z40z52c (0.00s)\n","OutputType":"frame"}
+{"Time":"2026-12-31T18:53:21.44815474Z","Action":"fail","Package":"example.com/shop/generated","Test":"TestSync/run-dnz58z40z52c","Elapsed":0}
+{"Time":"2026-12-31T18:53:21.448161725Z","Action":"output","Package":"example.com/shop/generated","Test":"TestSync","Output":"--- FAIL: TestSync (0.00s)\n","OutputType":"frame"}
+{"Time":"2026-12-31T18:53:21.448164583Z","Action":"fail","Package":"example.com/shop/generated","Test":"TestSync","Elapsed":0}
+{"Time":"2026-12-31T18:53:21.448167152Z","Action":"output","Package":"example.com/shop/generated","Output":"FAIL\n","OutputType":"frame"}
+{"Time":"2026-12-31T18:53:21.44842252Z","Action":"output","Package":"example.com/shop/generated","Output":"FAIL\texample.com/shop/generated\t0.002s\n","OutputType":"frame"}
+{"Time":"2026-12-31T18:53:21.448449593Z","Action":"fail","Package":"example.com/shop/generated","Elapsed":0.002}
+{"Time":"2026-12-31T18:53:21.60352689Z","Action":"start","Package":"example.com/shop/generated"}
+{"Time":"2026-12-31T18:53:21.605300818Z","Action":"run","Package":"example.com/shop/generated","Test":"TestSync"}
+{"Time":"2026-12-31T18:53:21.605336001Z","Action":"output","Package":"example.com/shop/generated","Test":"TestSync","Output":"=== RUN   TestSync\n","OutputType":"frame"}
+{"Time":"2026-12-31T18:53:21.605360125Z","Action":"output","Package":"example.com/shop/generated","Test":"TestSync","Output":"--- PASS: TestSync (0.00s)\n","OutputType":"frame"}
+{"Time":"2026-12-31T18:53:21.605364887Z","Action":"pass","Package":"example.com/shop/generated","Test":"TestSync","Elapsed":0}
+{"Time":"2026-12-31T18:53:21.60537019Z","Action":"output","Package":"example.com/shop/generated","Output":"testing: warning: no tests to run\n"}
+{"Time":"2026-12-31T18:53:21.605383201Z","Action":"output","Package":"example.com/shop/generated","Output":"PASS\n","OutputType":"frame"}
+{"Time":"2026-12-31T18:53:21.606008856Z","Action":"output","Package":"example.com/shop/generated","Output":"ok  \texample.com/shop/generated\t0.002s [no tests to run]\n"}
+{"Time":"2026-12-31T18:53:21.606312604Z","Action":"pass","Package":"example.com/shop/generated","Elapsed":0.003}

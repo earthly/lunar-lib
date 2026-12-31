@@ -17,7 +17,7 @@ landing_page:
   requires:
     - slug: "golang"
       type: "collector"
-      reason: "Provides test execution and coverage data for Go projects"
+      reason: "Provides test execution, results and coverage data for Go projects"
     - slug: "java"
       type: "collector"
       reason: "Provides test results (JUnit XML) and coverage data for Java projects"

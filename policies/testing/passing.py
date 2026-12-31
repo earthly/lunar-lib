@@ -1,6 +1,21 @@
 from lunar_policy import Check, variable_or_default
 
 
+def why(run):
+    """Say why a build failed, which can be without a failed test."""
+    failed, packages = run.get("failed"), run.get("package_errors")
+    reasons = []
+    if failed:
+        reasons.append(f"{failed} of {run.get('total', '?')} failed")
+    if packages:
+        reasons.append(f"{packages} package{'' if packages == 1 else 's'} didn't build or run")
+    if run.get("incomplete"):
+        reasons.append("test output incomplete")
+    if run.get("exit_code") and not (failed or packages):
+        reasons.append(f"exit code {run['exit_code']}")
+    return ", ".join(reasons) or f"{run.get('failed', '?')} of {run.get('total', '?')} failed"
+
+
 def failed_runs(runs):
     """Describe the failed builds in .testing.runs.
 
@@ -21,7 +36,7 @@ def failed_runs(runs):
     for r in entries:
         if r.get("all_passing") is False and (r.get("attempt") or 0) == latest[key(r)]:
             where = " / ".join(str(p) for p in (r.get("pipeline"), r.get("job")) if p) or "CI"
-            failed.add(f"{where} ({r.get('failed', '?')} of {r.get('total', '?')} failed)")
+            failed.add(f"{where} ({why(r)})")
     return sorted(failed)
 
 

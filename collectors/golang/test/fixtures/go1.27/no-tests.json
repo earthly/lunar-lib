@@ -1,0 +1,3 @@
+{"Time":"2026-12-31T18:53:20.814205201Z","Action":"start","Package":"example.com/shop/docs"}
+{"Time":"2026-12-31T18:53:20.814368034Z","Action":"output","Package":"example.com/shop/docs","Output":"?   \texample.com/shop/docs\t[no test files]\n"}
+{"Time":"2026-12-31T18:53:20.814387554Z","Action":"skip","Package":"example.com/shop/docs","Elapsed":0}
