@@ -249,6 +249,44 @@ class FallbackTests(unittest.TestCase):
             self.assertEqual(scan_snapshots(n), [FRESH_TRIVY])
 
 
+class EarlierCommitsImagesTests(unittest.TestCase):
+    """The scheduled rescan ran before this commit had pushed an image, so it
+    covered the last commit that had (`source.pushed_sha`)."""
+
+    @staticmethod
+    def rescan(marked=True, findings=(finding(X_NET, HUB_OLD),)):
+        s = scan("trivy", "cron", NEW, "2026-11-11T03:03:38Z", [HUB_OLD, SCRIPTS], findings)
+        if marked:
+            s["source"]["pushed_sha"] = OLD
+        return s
+
+    def test_counts_while_the_commit_has_no_scan_of_its_own(self):
+        c = release_gate(bundle([self.rescan()]))
+        self.assertEqual(resolved_status(c), CheckStatus.FAIL)
+        self.assertIn(f"{X_NET} (fix: 0.62.0) [{HUB_OLD}]", failure_message(c))
+
+    def test_stops_counting_once_the_commit_has_its_own_scan(self):
+        self.assertEqual(resolved_status(release_gate(bundle([self.rescan(), FRESH_TRIVY]))), CheckStatus.PASS)
+        # Control arm: without the marker, the old image's CVE fails the commit that fixed it.
+        self.assertEqual(resolved_status(release_gate(bundle([self.rescan(marked=False), FRESH_TRIVY]))),
+                         CheckStatus.FAIL)
+
+    def test_pending_until_collection_is_over(self):
+        c = release_gate(bundle([self.rescan()], finished=False))
+        self.assertEqual(c.status, CheckStatus.PENDING)
+
+    def test_the_commits_own_scan_is_judged_before_collection_is_over(self):
+        vulnerable = scan("trivy", "after-json", NEW, "2026-11-11T05:27:02Z", [HUB_NEW], [finding(X_NET, HUB_NEW)])
+        c = release_gate(bundle([self.rescan(), vulnerable], finished=False))
+        self.assertEqual(c.status, CheckStatus.FAIL)
+        self.assertNotIn(HUB_OLD, failure_message(c))
+
+    def test_unfixable_reviewed_follows_the_same_rule(self):
+        old = self.rescan(findings=(unfixable(HUB_OLD, cve="CVE-2026-9", package="zlib"),))
+        self.assertIn("CVE-2026-9", failure_message(run(unfixable_reviewed, bundle([old]))))
+        self.assertNotIn("CVE-2026-9", failure_message(run(unfixable_reviewed, bundle([old, FRESH_TRIVY]))))
+
+
 class PerScanVerdictTests(unittest.TestCase):
     def test_a_summary_only_scan_still_fails_beside_a_passing_one(self):
         summary_only = {k: v for k, v in scan("grype", "after-json", NEW, "2026-11-11T05:28:00Z",

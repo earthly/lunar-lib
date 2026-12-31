@@ -70,7 +70,9 @@ last-writer-wins across collectors while `findings[]` is their union. A consumer
 that must know the numbers describe the artifact it is promoting should compare
 `digest`, not trust the count. `collected_sha` is the commit the collection ran
 at, which for a cron re-scan is the latest ingested default-branch commit — not
-necessarily the commit that built the image.
+necessarily the commit that built the image. When that commit pushed no image, the
+re-scan covers the images of the last commit that did and names it in
+`source.pushed_sha`. Such a scan stops counting once the commit has a scan of its own.
 
 `history[]` is written only by the cron re-scan, only when the collector's
 `container_scan_history_size` input is above `0`. Entries are oldest-first and

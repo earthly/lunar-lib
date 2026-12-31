@@ -125,7 +125,8 @@ collectors:
       build) in the docker collector's recorded commands
       (.containers.native.docker.cicd.cmds[]), read via `lunar component
       get-json`. That's already-persisted data, so no collector dependency is
-      required. Pulls each image, scans it with Grype, and overwrites
+      required. When the latest commit pushed no image, it re-scans the last
+      pushed image instead. Pulls each image, scans it with Grype, and overwrites
       .container_scan so shipped images are re-evaluated against CVEs published
       after they were built. Override with the `container_image` input. No code
       clone needed; runs in the Grype collector image, so the baked-in
