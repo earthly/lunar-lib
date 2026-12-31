@@ -62,11 +62,14 @@ hook-based execution model from `lunar-probe` instead.
 
 For the full plugin grammar, read both:
 
-- [`earthly/lunar-probe/.agents/plans/probe-plugins.md`](https://github.com/earthly/lunar-probe/blob/main/.agents/plans/probe-plugins.md)
-  — the plugin convention (manifest schema, `uses:` import forms,
-  `inputs:` / `with:`, namespacing, cache, lint rules).
+- [`earthly/lunar-probe/skills/lunar-probe/references/authoring-plugin.md`](https://github.com/earthly/lunar-probe/blob/main/skills/lunar-probe/references/authoring-plugin.md)
+  — how to write a plugin (the `lunar-probe.yml` manifest, `inputs:`,
+  script paths).
 - [`earthly/lunar-probe/docs/probes-yml-syntax.md`](https://github.com/earthly/lunar-probe/blob/main/docs/probes-yml-syntax.md)
   — the `probes.yml` / `lunar-probe.yml` syntax and hook-event grammar.
+  Its [Import](https://github.com/earthly/lunar-probe/blob/main/docs/probes-yml-syntax.md#import) section covers `uses:`
+  forms, `with:`, namespacing and the cache, and
+  [Validation](https://github.com/earthly/lunar-probe/blob/main/docs/probes-yml-syntax.md#validation) has the lint rules.
 
 ---
 
@@ -357,5 +360,5 @@ Same as collectors/policies:
   common mistakes.
 - [`earthly/lunar-probe/docs/probes-yml-syntax.md`](https://github.com/earthly/lunar-probe/blob/main/docs/probes-yml-syntax.md)
   — authoritative `lunar-probe.yml` syntax reference.
-- [`earthly/lunar-probe/.agents/plans/probe-plugins.md`](https://github.com/earthly/lunar-probe/blob/main/.agents/plans/probe-plugins.md)
-  — formal plugin convention (cache, namespacing, `uses:`, lint rules).
+- [`earthly/lunar-probe/skills/lunar-probe/references/authoring-plugin.md`](https://github.com/earthly/lunar-probe/blob/main/skills/lunar-probe/references/authoring-plugin.md)
+  — how to write a plugin (manifest, `inputs:`, script paths).
